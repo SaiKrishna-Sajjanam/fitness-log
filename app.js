@@ -102,7 +102,7 @@ function swapId(d,oldId,newId){let hit=false;for(const m of Object.values(d.meal
   if(d.fit&&d.fit.photos)d.fit.photos=d.fit.photos.map(x=>{if(x===oldId){hit=true;return newId}return x});return hit}
 async function flushPending(){ // upload queued photos of the open day
   if(!drive())return;for(const id of allPhotoIds().filter(x=>String(x).startsWith('p-'))){const b=await idbGet(id).catch(()=>null)||(local[id]&&local[id].blob);if(!b)continue;
-    const o=await api('savePhoto',{name:id.replace(/^p-/,'')+'.jpg',mime:b.type||'image/jpeg',b64:await b64(b)});local[o.id]=local[id];swapId(day,id,o.id);await idbDel(id)}}
+    const k=kindOfTmp(id);const o=await api('savePhoto',{kind:PHOTO_KIND(k),date,name:photoName(k),mime:b.type||'image/jpeg',b64:await b64(b)});local[o.id]=local[id];swapId(day,id,o.id);await idbDel(id)}}
 /* ---------- images ---------- */
 function pick(){return new Promise(res=>{const f=$('#file');f.value='';f.onchange=()=>res(f.files[0]||null);f.click()})}
 async function shrink(file,max=1280){
@@ -111,8 +111,12 @@ async function shrink(file,max=1280){
   c.width=Math.round(img.naturalWidth*s);c.height=Math.round(img.naturalHeight*s);c.getContext('2d').drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(url);
   return await new Promise(r=>c.toBlob(r,'image/jpeg',.82));
 }
+const PHOTO_KIND=k=>k==='fitbit'?'fitbit':(k==='treadmill'||k==='steps'?'activity':'meal');
+const PHOTO_LABEL=k=>({bf:'Breakfast',lunch:'Lunch',pre:'Pre-workout',dinner:'Dinner',treadmill:'Treadmill',steps:'Steps',fitbit:'Fitbit'}[k]||(plan.meals.find(m=>m.key===k)||{}).label||k);
+const photoName=(k,d=new Date())=>PHOTO_LABEL(k)+' '+String(d.getHours()).padStart(2,'0')+'.'+String(d.getMinutes()).padStart(2,'0')+'.'+String(d.getSeconds()).padStart(2,'0')+'.jpg';
+function kindOfTmp(id){const m=String(id).match(/^p-\d{4}-\d{2}-\d{2}-(.+)-\d+$/);return m?m[1]:'meal'}
 async function store(blob,name){const tmp='p-'+date+'-'+(name||'photo')+'-'+Date.now();local[tmp]={blob,url:URL.createObjectURL(blob)};
-  if(drive()){try{syncLabel('Uploading photo to Drive…','busy');const o=await api('savePhoto',{name:tmp.replace(/^p-/,'')+'.jpg',mime:blob.type||'image/jpeg',b64:await b64(blob)});local[o.id]=local[tmp];return o.id}catch(e){toast('Drive upload failed — will retry')}}
+  if(drive()){try{syncLabel('Uploading photo to Drive…','busy');const o=await api('savePhoto',{kind:PHOTO_KIND(name),date,name:photoName(name),mime:blob.type||'image/jpeg',b64:await b64(blob)});local[o.id]=local[tmp];return o.id}catch(e){toast('Drive upload failed — will retry')}}
   try{await idbPut(tmp,blob)}catch(e){}return tmp}
 function src(id){return id&&local[id]?local[id].url:''}
 async function blobOf(id){await warm(id);if(!local[id])throw new Error('Could not load the photo from Drive — check internet');return local[id].blob}
@@ -327,13 +331,14 @@ async function migrate(){
   try{const keys=Object.keys(localStorage).filter(k=>k.startsWith('fit-day-'));
     for(const k of keys){const d=LS.get(k,null);if(!d||!d.date)continue;
       const ids=[...Object.values(d.meals||{}).map(m=>m.photo),...Object.values(d.photos||{}),...((d.fit||{}).photos||[])].filter(x=>x&&String(x).startsWith('p-'));
-      for(const id of ids){const b=await idbGet(id).catch(()=>null);if(!b)continue;out.textContent=`Uploading photos… ${++np}`;const o=await api('savePhoto',{name:id.replace(/^p-/,'')+'.jpg',mime:b.type||'image/jpeg',b64:await b64(b)});swapId(d,id,o.id);if(d.date===date)swapId(day,id,o.id);local[o.id]=local[id];await idbDel(id)}
+      for(const id of ids){const b=await idbGet(id).catch(()=>null);if(!b)continue;out.textContent=`Uploading photos… ${++np}`;const k=kindOfTmp(id);const o=await api('savePhoto',{kind:PHOTO_KIND(k),date:d.date,name:photoName(k),mime:b.type||'image/jpeg',b64:await b64(b)});swapId(d,id,o.id);if(d.date===date)swapId(day,id,o.id);local[o.id]=local[id];await idbDel(id)}
       const w=plan.workouts[String(dt(d.date).getDay())]||{name:'Rest',items:[]};
       const nl=(d.log||[]).filter(e=>!e.s).map(e=>Object.assign({},e));for(const e of d.log||[])e.s=1;
       await api('saveDay',{date:d.date,day:d,newLog:nl,labels:{weekday:DN[dt(d.date).getDay()],workout:w.name,exercises:w.items,meals:Object.fromEntries(plan.meals.map(m=>[m.key,m.label])),fitLabels:FIT.map(x=>[x[0],x[1],x[2]])}});
       const sentK=new Set((d.log||[]).map(e=>e.t+e.type));for(const e of d.log||[])e.s=1;if(d.date===date)for(const e of day.log||[])if(sentK.has(e.t+e.type))e.s=1;nd++;
       if(d.date===date)LS.set(k,d);else localStorage.removeItem(k)}
     for(const id of await idbKeys()){if(!allPhotoIds().includes(id))await idbDel(id)}
+    try{await api('organize')}catch(e){}
     out.textContent=`✓ Moved ${nd} day(s) and ${np} photo(s) to Drive. Phone storage cleared.`;
   }catch(e){out.textContent='✕ Move stopped: '+(e.message||e)+' — tap "Move phone data to Drive" to continue.'}
 }
