@@ -45,8 +45,8 @@ async function loadPlan(){const p=LS.get('fit-plan',null);if(p&&p.meals&&p.worko
 function allPhotoIds(){return [...Object.values(day.meals).map(m=>m.photo),...Object.values(day.photos)].filter(Boolean)}
 /* photos in IndexedDB */
 const idb=new Promise((res,rej)=>{const r=indexedDB.open('fitlog',1);r.onupgradeneeded=()=>r.result.createObjectStore('photos');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
-async function idbPut(id,blob){const d=await idb;return new Promise((res,rej)=>{const t=d.transaction('photos','readwrite');t.objectStore('photos').put(blob,id);t.oncomplete=res;t.onerror=()=>rej(t.error)})}
-async function idbGet(id){const d=await idb;return new Promise((res,rej)=>{const q=d.transaction('photos').objectStore('photos').get(id);q.onsuccess=()=>res(q.result||null);q.onerror=()=>rej(q.error)})}
+async function idbPut(id,blob){const rec={type:blob.type||'image/jpeg',buf:await blob.arrayBuffer()};const d=await idb;return new Promise((res,rej)=>{const t=d.transaction('photos','readwrite');t.objectStore('photos').put(rec,id);t.oncomplete=res;t.onerror=()=>rej(t.error)})}
+async function idbGet(id){const d=await idb;return new Promise((res,rej)=>{const q=d.transaction('photos').objectStore('photos').get(id);q.onsuccess=()=>{const v=q.result;res(!v?null:(v.buf?new Blob([v.buf],{type:v.type}):v))};q.onerror=()=>rej(q.error)})}
 async function warm(id){if(local[id])return;try{const b=await idbGet(id);if(b)local[id]={blob:b,url:URL.createObjectURL(b)}}catch(e){}}
 /* ---------- images ---------- */
 function pick(){return new Promise(res=>{const f=$('#file');f.value='';f.onchange=()=>res(f.files[0]||null);f.click()})}
@@ -62,17 +62,20 @@ async function blobOf(id){await warm(id);if(!local[id])throw new Error('Photo no
 
 /* ---------- Claude ---------- */
 function json(t){const a=t.indexOf('{'),b=t.lastIndexOf('}');if(a<0||b<a)throw new Error('No answer');return JSON.parse(t.slice(a,b+1))}
-const b64=b=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(String(f.result).split(',')[1]);f.readAsDataURL(b)});
+const b64=async b=>{const u=new Uint8Array(await b.arrayBuffer());let s='';for(let i=0;i<u.length;i+=0x8000)s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(s)};
+async function fresh(b){if(b.type==='application/pdf')return b;try{return await shrink(b,1280)}catch(e){return b}}
+async function post(url,opts){let last;for(let i=0;i<3;i++){try{return await fetch(url,opts)}catch(e){last=e;await new Promise(r=>setTimeout(r,1500*(i+1)))}}throw new Error("Couldn't reach the AI service after 3 tries. Check your internet, and turn off any VPN or ad-blocker, then tap Re-check.")}
 async function ask(prompt,images=[]){
   if(!cfg.key)throw new Error('Add your AI key in the Plan tab first');
+  images=await Promise.all(images.map(fresh));
   const imgs=await Promise.all(images.map(async b=>({d:await b64(b),t:b.type==='application/pdf'?'application/pdf':(b.type&&b.type.startsWith('image/')?b.type:'image/jpeg')})));
   if(cfg.prov==='anthropic'){
-    const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':cfg.key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
+    const r=await post('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':cfg.key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
       body:JSON.stringify({model:cfg.model||'claude-haiku-5-5',max_tokens:8000,messages:[{role:'user',content:[...imgs.map(x=>x.t==='application/pdf'?{type:'document',source:{type:'base64',media_type:'application/pdf',data:x.d}}:{type:'image',source:{type:'base64',media_type:x.t,data:x.d}}),{type:'text',text:prompt}]}]})});
     const j=await r.json();if(!r.ok)throw new Error(j.error&&j.error.message||('HTTP '+r.status));return (j.content||[]).map(c=>c.text||'').join('');
   }
   const model=cfg.model||'gemini-flash-latest';
-  const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent',{method:'POST',headers:{'content-type':'application/json','x-goog-api-key':cfg.key},
+  const r=await post('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent',{method:'POST',headers:{'content-type':'application/json','x-goog-api-key':cfg.key},
     body:JSON.stringify({contents:[{parts:[...imgs.map(x=>({inline_data:{mime_type:x.t,data:x.d}})),{text:prompt}]}]})});
   const j=await r.json();if(!r.ok)throw new Error(j.error&&j.error.message||('HTTP '+r.status));
   return ((j.candidates||[])[0]?.content?.parts||[]).map(p=>p.text||'').join('');
