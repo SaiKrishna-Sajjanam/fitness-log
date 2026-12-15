@@ -49,7 +49,7 @@ input,textarea{font-size:16px;border:1px solid var(--line);background:var(--bg);
 <header class="hero"><div class="wrap">
   <h1 id="title">Today</h1>
   <div class="sub" id="sub">Loading your plan…</div>
-  <div class="datebar"><button id="prev" aria-label="Previous day">←</button><button id="todayBtn">Today</button><button id="next" aria-label="Next day">→</button><span class="small" id="sync" style="color:#b9d3d0"></span></div>
+  <div class="datebar"><button id="prev" aria-label="Previous day">←</button><button id="todayBtn">Today</button><button id="next" aria-label="Next day">→</button><span class="small" id="sync" style="color:#b9d3d0"></span><style>#sync[data-s=warn]{color:#ffb39e}#sync[data-s=ok]{color:#9fe3c2}</style></div>
   <div class="bars" id="bars"></div>
   <div class="coach"><h3>Coach</h3><ul id="coach"><li>Checking your day…</li></ul></div>
 </div></header>
@@ -147,6 +147,15 @@ section.view{display:none;padding:20px 0 8px}section.view.on{display:block}
     <input type="file" id="chgFile" accept="image/*,application/pdf" multiple hidden>
     <div id="chgOut" style="white-space:pre-wrap;margin-top:10px"></div>
     <div class="row" id="chgActs" hidden><button class="pri" id="chgApply">Save new plan</button><button id="chgCancel">Discard</button></div>
+  </div>
+  <h2 class="sec">Google Drive storage</h2>
+  <div class="card">
+    <p class="mut" style="margin:0 0 10px">Saves every day, photo and log to a "Fitness Log" folder and Google Sheet in your Drive. Nothing piles up on this phone.</p>
+    <div id="driveState" class="small" style="margin-bottom:8px"></div>
+    <label class="small mut" for="d-code">Connection code</label>
+    <input id="d-code" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec#k=…">
+    <div class="row" style="margin-top:10px"><button class="pri" id="driveSave">Connect</button><button id="driveMove">Move phone data to Drive</button></div>
+    <div id="driveOut" class="small" style="margin-top:6px"></div>
   </div>
   <h2 class="sec">Photo estimates (AI key)</h2>
   <div class="card">

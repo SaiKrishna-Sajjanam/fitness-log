@@ -40,16 +40,69 @@ function totals(){let k=0,p=0,c=0,f=0;for(const m of Object.values(day.meals)){k
 function wk(){return plan.workouts[String(dt(date).getDay())]||{name:'Rest',items:[]}}
 function isTraining(){const w=wk();return w.items.length&&!/rest/i.test(w.name)}
 
-/* ---------- storage (on this phone) ---------- */
-function save(){LS.set('fit-day-'+date,Object.assign({},day,{date,ts:Date.now()}));$('#sync').textContent='Saved on this phone';render()}
-async function loadDay(){day=Object.assign(blank(),LS.get('fit-day-'+date,{}));render();for(const id of allPhotoIds())await warm(id);render()}
-async function loadPlan(){const p=LS.get('fit-plan',null);if(p&&p.meals&&p.workouts){plan=Object.assign(structuredClone(DEFAULT),p);plan.targets=Object.assign({},DEFAULT.targets,p.targets||{})}}
-function allPhotoIds(){return [...Object.values(day.meals).map(m=>m.photo),...Object.values(day.photos)].filter(Boolean)}
-/* photos in IndexedDB */
+/* ---------- storage: Google Drive (phone keeps only a tiny cache of the open day) ---------- */
+const drive=()=>cfg.drive&&cfg.drive.url&&cfg.drive.token?cfg.drive:null;
+async function api(action,data={},tries=3){
+  const D=drive();if(!D)throw new Error('Google Drive is not connected');let last;
+  for(let i=0;i<tries;i++){try{const r=await fetch(D.url,{method:'POST',body:JSON.stringify(Object.assign({token:D.token,action},data))});const t=await r.text();let o;try{o=JSON.parse(t)}catch(e){throw new Error('Drive connector did not answer properly — check the connection code')}
+      if(!o.ok)throw new Error(o.error||'Drive error');return o}catch(e){last=e;if(/connection code|Wrong|Unknown/.test(e.message))break;await new Promise(r=>setTimeout(r,1200*(i+1)))}}
+  throw last;
+}
+let syncTimer=null,syncing=false,dirty=false;
+function syncLabel(t,cls){const s=$('#sync');s.textContent=t;s.dataset.s=cls||''}
+function labels(){const w=wk();return{weekday:DN[dt(date).getDay()],workout:w.name,exercises:w.items,meals:Object.fromEntries(plan.meals.map(m=>[m.key,m.label])),fitLabels:FIT.map(x=>[x[0],x[1],x[2]])}}
+function save(){
+  day.date=date;day.ts=Date.now();
+  // cache only the day that is open; never photos
+  try{for(const k of Object.keys(localStorage))if(k.startsWith('fit-day-')&&k!=='fit-day-'+date&&drive())localStorage.removeItem(k)}catch(e){}
+  LS.set('fit-day-'+date,day);render();
+  if(!drive()){syncLabel('Saved on this phone — connect Google Drive in Plan tab','warn');return}
+  dirty=true;syncLabel('Saving to Drive…','busy');clearTimeout(syncTimer);syncTimer=setTimeout(pushDay,1200);
+}
+async function pushDay(){
+  if(syncing){clearTimeout(syncTimer);syncTimer=setTimeout(pushDay,1500);return}
+  if(!dirty||!drive())return;syncing=true;dirty=false;
+  try{await flushPending();
+    const snap=JSON.parse(JSON.stringify(day)),newLog=(snap.log||[]).filter(e=>!e.s).map(e=>Object.assign({},e));for(const e of snap.log||[])e.s=1;
+    await api('saveDay',{date:snap.date,day:snap,newLog,labels:labels()});
+    const sent=new Set(newLog.map(e=>e.t+e.type));for(const e of day.log||[])if(sent.has(e.t+e.type))e.s=1;
+    LS.set('fit-day-'+date,day);syncLabel('✓ Saved to Drive '+nowT(),'ok');
+  }catch(e){dirty=true;syncLabel('⚠ Not on Drive yet — retrying ('+(e.message||e)+')','warn');clearTimeout(syncTimer);syncTimer=setTimeout(pushDay,30000)}
+  syncing=false;if(dirty){clearTimeout(syncTimer);syncTimer=setTimeout(pushDay,1200)}
+}
+async function loadDay(){
+  const cached=LS.get('fit-day-'+date,null);day=Object.assign(blank(),cached||{});render();
+  if(drive()){syncLabel('Loading from Drive…','busy');
+    try{const o=await api('getDay',{date});
+      if(o.day&&(!cached||(o.day.ts||0)>=(cached.ts||0)))day=Object.assign(blank(),o.day);
+      else if(cached){dirty=true;pushDay()}
+      LS.set('fit-day-'+date,day);syncLabel('✓ Synced with Drive','ok');
+    }catch(e){syncLabel('⚠ Offline — showing saved copy','warn')}
+  }else syncLabel('Saved on this phone — connect Google Drive in Plan tab','warn');
+  render();for(const id of allPhotoIds()){await warm(id);render()}
+}
+async function loadPlan(){
+  let p=LS.get('fit-plan',null);
+  if(drive()){try{const o=await api('getPlan');if(o.plan){p=o.plan;LS.set('fit-plan',p)}else if(p)api('savePlan',{plan:p,note:'Initial plan'}).catch(()=>{})}catch(e){}}
+  if(p&&p.meals&&p.workouts){plan=Object.assign(structuredClone(DEFAULT),p);plan.targets=Object.assign({},DEFAULT.targets,p.targets||{})}
+}
+function allPhotoIds(){return [...Object.values(day.meals).map(m=>m.photo),...Object.values(day.photos),...((day.fit||{}).photos||[])].filter(Boolean)}
+/* IndexedDB holds a photo ONLY until it reaches Drive (offline queue), then it is deleted */
 const idb=new Promise((res,rej)=>{const r=indexedDB.open('fitlog',1);r.onupgradeneeded=()=>r.result.createObjectStore('photos');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
 async function idbPut(id,blob){const rec={type:blob.type||'image/jpeg',buf:await blob.arrayBuffer()};const d=await idb;return new Promise((res,rej)=>{const t=d.transaction('photos','readwrite');t.objectStore('photos').put(rec,id);t.oncomplete=res;t.onerror=()=>rej(t.error)})}
 async function idbGet(id){const d=await idb;return new Promise((res,rej)=>{const q=d.transaction('photos').objectStore('photos').get(id);q.onsuccess=()=>{const v=q.result;res(!v?null:(v.buf?new Blob([v.buf],{type:v.type}):v))};q.onerror=()=>rej(q.error)})}
-async function warm(id){if(local[id])return;try{const b=await idbGet(id);if(b)local[id]={blob:b,url:URL.createObjectURL(b)}}catch(e){}}
+async function idbDel(id){const d=await idb;return new Promise(res=>{const t=d.transaction('photos','readwrite');t.objectStore('photos').delete(id);t.oncomplete=res;t.onerror=res})}
+async function idbKeys(){const d=await idb;return new Promise(res=>{const q=d.transaction('photos').objectStore('photos').getAllKeys();q.onsuccess=()=>res(q.result||[]);q.onerror=()=>res([])})}
+async function warm(id){if(!id||local[id])return;try{let b=null;
+  if(String(id).startsWith('p-'))b=await idbGet(id);
+  else if(drive()){const o=await api('getPhoto',{id},2);const bin=atob(o.b64),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);b=new Blob([u],{type:o.mime||'image/jpeg'})}
+  if(b)local[id]={blob:b,url:URL.createObjectURL(b)}}catch(e){}}
+function swapId(d,oldId,newId){let hit=false;for(const m of Object.values(d.meals||{}))if(m.photo===oldId){m.photo=newId;hit=true}
+  for(const k in d.photos||{})if(d.photos[k]===oldId){d.photos[k]=newId;hit=true}
+  if(d.fit&&d.fit.photos)d.fit.photos=d.fit.photos.map(x=>{if(x===oldId){hit=true;return newId}return x});return hit}
+async function flushPending(){ // upload queued photos of the open day
+  if(!drive())return;for(const id of allPhotoIds().filter(x=>String(x).startsWith('p-'))){const b=await idbGet(id).catch(()=>null)||(local[id]&&local[id].blob);if(!b)continue;
+    const o=await api('savePhoto',{name:id.replace(/^p-/,'')+'.jpg',mime:b.type||'image/jpeg',b64:await b64(b)});local[o.id]=local[id];swapId(day,id,o.id);await idbDel(id)}}
 /* ---------- images ---------- */
 function pick(){return new Promise(res=>{const f=$('#file');f.value='';f.onchange=()=>res(f.files[0]||null);f.click()})}
 async function shrink(file,max=1280){
@@ -58,9 +111,11 @@ async function shrink(file,max=1280){
   c.width=Math.round(img.naturalWidth*s);c.height=Math.round(img.naturalHeight*s);c.getContext('2d').drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(url);
   return await new Promise(r=>c.toBlob(r,'image/jpeg',.82));
 }
-async function store(blob){const id='p-'+date+'-'+Date.now();local[id]={blob,url:URL.createObjectURL(blob)};try{await idbPut(id,blob)}catch(e){toast('Could not store photo on phone')}return id}
+async function store(blob,name){const tmp='p-'+date+'-'+(name||'photo')+'-'+Date.now();local[tmp]={blob,url:URL.createObjectURL(blob)};
+  if(drive()){try{syncLabel('Uploading photo to Drive…','busy');const o=await api('savePhoto',{name:tmp.replace(/^p-/,'')+'.jpg',mime:blob.type||'image/jpeg',b64:await b64(blob)});local[o.id]=local[tmp];return o.id}catch(e){toast('Drive upload failed — will retry')}}
+  try{await idbPut(tmp,blob)}catch(e){}return tmp}
 function src(id){return id&&local[id]?local[id].url:''}
-async function blobOf(id){await warm(id);if(!local[id])throw new Error('Photo not found on this phone');return local[id].blob}
+async function blobOf(id){await warm(id);if(!local[id])throw new Error('Could not load the photo from Drive — check internet');return local[id].blob}
 
 /* ---------- Claude ---------- */
 function json(t){const a=t.indexOf('{'),b=t.lastIndexOf('}');if(a<0||b<a)throw new Error('No answer');return JSON.parse(t.slice(a,b+1))}
@@ -121,7 +176,7 @@ const FIT=[ // key, label, unit, group
 const FITMAP={calories_burned:'burned',active_calories:'activeKcal',steps:'steps',distance_km:'distance',active_zone_minutes:'azm',hourly_active_hours:'hourly',hourly_goal_hours:'hourlyGoal',resting_heart_rate:'rhr',sleep_hours:'sleep',sleep_score:'sleepScore',exercise_minutes:'exercise'};
 async function readFit(files){
   if(!files.length)return;day.fit=day.fit||{};const F=day.fit;F.status='checking';F.statusMsg=`Reading ${files.length} screenshot${files.length>1?'s':''}… this takes 10–30 seconds`;render();
-  try{const ids=[];for(const f of files){ids.push(await store(await shrink(f,1600)))}F.photos=(F.photos||[]).concat(ids);
+  try{const ids=[];for(const f of files){ids.push(await store(await shrink(f,1600),'fitbit'))}F.photos=(F.photos||[]).concat(ids);
     const keys=FIT.map(x=>`"${x[0]}":null`).join(',');
     const j=json(await ask(`These are screenshots from the Google Health / Fitbit app for ONE day (${date}). Extract EVERY number visible, across all screenshots. Never guess — use null if not shown.
 Reply with ONLY JSON:
@@ -170,9 +225,12 @@ function chartsHtml(rows){
 /* ---------- export ---------- */
 const csvCell=v=>{v=v==null?'':String(v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
 const csv=rows=>rows.map(r=>r.map(csvCell).join(',')).join('\n');
-function allDays(){return Object.keys(localStorage).filter(k=>k.startsWith('fit-day-')).map(k=>LS.get(k,null)).filter(x=>x&&x.date).sort((a,b)=>a.date.localeCompare(b.date))}
-function tables(){
-  const days=allDays(),FB=[['date','group','metric','value','unit','imported_at']],FW=[['date','type','start','duration_min','calories','avg_hr','max_hr','distance_km','azm']],S=[['date','weekday','workout','veg_day','kcal_eaten','protein_g','carbs_g','fat_g','kcal_burned','deficit','water_ml','steps','distance_km','active_zone_min','hourly_active_h','resting_hr','sleep_h','sleep_score','cardio_min','exercises_done','exercises_planned','meals_logged','collage_made','last_saved']],M=[['date','meal','logged_at','updated_at','kcal','protein_g','carbs_g','fat_g','on_plan','verdict','fix','correction_note','items','photo_file','previous_estimates']],W=[['date','workout','exercise','planned','done','done_at','weights_reps']],L=[['timestamp','date','time','type','detail']];
+async function allDays(){let ds=[];if(drive()){ds=(await api('listDays')).days||[]}
+  const local=Object.keys(localStorage).filter(k=>k.startsWith('fit-day-')).map(k=>LS.get(k,null)).filter(x=>x&&x.date);
+  for(const l of local){const i=ds.findIndex(d=>d.date===l.date);if(i<0)ds.push(l);else if((l.ts||0)>(ds[i].ts||0))ds[i]=l}
+  return ds.sort((a,b)=>a.date.localeCompare(b.date))}
+async function tables(){
+  const days=await allDays(),FB=[['date','group','metric','value','unit','imported_at']],FW=[['date','type','start','duration_min','calories','avg_hr','max_hr','distance_km','azm']],S=[['date','weekday','workout','veg_day','kcal_eaten','protein_g','carbs_g','fat_g','kcal_burned','deficit','water_ml','steps','distance_km','active_zone_min','hourly_active_h','resting_hr','sleep_h','sleep_score','cardio_min','exercises_done','exercises_planned','meals_logged','collage_made','last_saved']],M=[['date','meal','logged_at','updated_at','kcal','protein_g','carbs_g','fat_g','on_plan','verdict','fix','correction_note','items','photo_file','previous_estimates']],W=[['date','workout','exercise','planned','done','done_at','weights_reps']],L=[['timestamp','date','time','type','detail']];
   for(const d of days){const dd=dt(d.date),w=plan.workouts[String(dd.getDay())]||{name:'Rest',items:[]},F=d.fit||{};let k=0,p=0,c=0,f=0,n=0;
     for(const [key,m] of Object.entries(d.meals||{})){k+=+m.kcal||0;p+=+m.protein||0;c+=+m.carbs||0;f+=+m.fat||0;if(m.photo)n++;
       const lab=(plan.meals.find(x=>x.key===key)||{label:key}).label;
@@ -189,17 +247,17 @@ function tables(){
   return {days,S,M,W,L,FB,FW};
 }
 function dl(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove()}
-function exportCsv(){const {S}=tables();dl(new Blob([csv(S)],{type:'text/csv'}),`fitness-daily-summary-${ymd(new Date())}.csv`);toast('Daily summary exported')}
+async function exportCsv(){const {S}=await tables();dl(new Blob([csv(S)],{type:'text/csv'}),`fitness-daily-summary-${ymd(new Date())}.csv`);toast('Daily summary exported')}
 async function exportAll(b){
   b.disabled=true;const t0=b.textContent;b.textContent='Preparing…';
   try{if(!window.JSZip)await new Promise((res,rej)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';s.onload=res;s.onerror=()=>rej(new Error('Could not load the zip tool — check internet'));document.head.appendChild(s)});
-    const {days,S,M,W,L,FB,FW}=tables(),z=new JSZip();z.file('fitbit_metrics.csv',csv(FB));z.file('fitbit_workouts.csv',csv(FW));
+    b.textContent='Collecting from Drive…';const {days,S,M,W,L,FB,FW}=await tables(),z=new JSZip();z.file('fitbit_metrics.csv',csv(FB));z.file('fitbit_workouts.csv',csv(FW));
     z.file('daily_summary.csv',csv(S));z.file('meals.csv',csv(M));z.file('workouts.csv',csv(W));z.file('activity_log.csv',csv(L));
     z.file('all_data.json',JSON.stringify({exported:new Date().toISOString(),plan,planChanges:LS.get('fit-planlog',[]),days},null,1));
-    let n=0;for(const d of days){for(const [key,m] of Object.entries(d.meals||{}))if(m.photo){await warm(m.photo);if(local[m.photo]){z.file(`photos/${d.date}_${key}.jpg`,local[m.photo].blob);n++}}
+    let n=0;if(drive())z.file('PHOTOS.txt','All photos are in your Google Drive: Fitness Log / photos');else for(const d of days){for(const [key,m] of Object.entries(d.meals||{}))if(m.photo){await warm(m.photo);if(local[m.photo]){z.file(`photos/${d.date}_${key}.jpg`,local[m.photo].blob);n++}}
       for(const [key,id] of Object.entries(d.photos||{})){await warm(id);if(local[id]){z.file(`photos/${d.date}_${key}.jpg`,local[id].blob);n++}}
 }
-    for(const d of days)for(const [i,id] of ((d.fit||{}).photos||[]).entries()){await warm(id);if(local[id]){z.file(`photos/${d.date}_fitbit_${i+1}.jpg`,local[id].blob);n++}}
+    if(!drive())for(const d of days)for(const [i,id] of ((d.fit||{}).photos||[]).entries()){await warm(id);if(local[id]){z.file(`photos/${d.date}_fitbit_${i+1}.jpg`,local[id].blob);n++}}
     b.textContent='Zipping…';const blob=await z.generateAsync({type:'blob'});const name=`fitness-log-export-${ymd(new Date())}.zip`;
     const file=new File([blob],name,{type:'application/zip'});
     if(navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file],title:name})}catch(e){}}else dl(blob,name);
@@ -264,19 +322,35 @@ function render(){
   $('#wNote').textContent=w.items.length?(isTraining()?plan.cardioNote:''):'Full rest day. Still hit your steps and water.';
   if(!$('#exList').contains(document.activeElement))$('#exList').innerHTML=w.items.map((x,i)=>{const s=day.sets[i]||{};return`<div class="ex${s.done?' done':''}"><input type="checkbox" data-i="${i}" ${s.done?'checked':''} aria-label="Done: ${esc(x[0])}"><div><div class="n">${esc(x[0])}</div><div class="mut small">${esc(x[1])}</div><input type="text" data-log="${i}" value="${esc(s.log||'')}" placeholder="Weight × reps, e.g. 40 kg × 12, 12, 10"></div></div>`}).join('');
 }
+async function migrate(){
+  if(!drive())return;const out=$('#driveOut');let nd=0,np=0;
+  try{const keys=Object.keys(localStorage).filter(k=>k.startsWith('fit-day-'));
+    for(const k of keys){const d=LS.get(k,null);if(!d||!d.date)continue;
+      const ids=[...Object.values(d.meals||{}).map(m=>m.photo),...Object.values(d.photos||{}),...((d.fit||{}).photos||[])].filter(x=>x&&String(x).startsWith('p-'));
+      for(const id of ids){const b=await idbGet(id).catch(()=>null);if(!b)continue;out.textContent=`Uploading photos… ${++np}`;const o=await api('savePhoto',{name:id.replace(/^p-/,'')+'.jpg',mime:b.type||'image/jpeg',b64:await b64(b)});swapId(d,id,o.id);if(d.date===date)swapId(day,id,o.id);local[o.id]=local[id];await idbDel(id)}
+      const w=plan.workouts[String(dt(d.date).getDay())]||{name:'Rest',items:[]};
+      const nl=(d.log||[]).filter(e=>!e.s).map(e=>Object.assign({},e));for(const e of d.log||[])e.s=1;
+      await api('saveDay',{date:d.date,day:d,newLog:nl,labels:{weekday:DN[dt(d.date).getDay()],workout:w.name,exercises:w.items,meals:Object.fromEntries(plan.meals.map(m=>[m.key,m.label])),fitLabels:FIT.map(x=>[x[0],x[1],x[2]])}});
+      const sentK=new Set((d.log||[]).map(e=>e.t+e.type));for(const e of d.log||[])e.s=1;if(d.date===date)for(const e of day.log||[])if(sentK.has(e.t+e.type))e.s=1;nd++;
+      if(d.date===date)LS.set(k,d);else localStorage.removeItem(k)}
+    for(const id of await idbKeys()){if(!allPhotoIds().includes(id))await idbDel(id)}
+    out.textContent=`✓ Moved ${nd} day(s) and ${np} photo(s) to Drive. Phone storage cleared.`;
+  }catch(e){out.textContent='✕ Move stopped: '+(e.message||e)+' — tap "Move phone data to Drive" to continue.'}
+}
+function renderDrive(){const D=cfg.drive||{};$('#driveState').innerHTML=D.url?`Connected. ${D.folder?`<a href="${esc(D.folder)}" target="_blank" rel="noopener">Open Drive folder</a> · `:''}${D.sheet?`<a href="${esc(D.sheet)}" target="_blank" rel="noopener">Open Google Sheet</a>`:''}`:'Not connected — data stays on this phone.'}
 function renderPlan(){
   const t=plan.targets,L={kcal:'Calories (kcal)',protein:'Protein (g)',carbs:'Carbs (g)',fat:'Fat (g)',water:'Water (ml)',steps:'Steps',cardio:'Cardio (min)'};
   $('#targets').innerHTML=Object.keys(L).map(k=>`<div><label for="t-${k}">${L[k]}</label><input id="t-${k}" type="number" inputmode="numeric" value="${t[k]}"></div>`).join('');
   $('#planMeals').innerHTML=plan.meals.map((m,i)=>`<div class="card pl"><h3>${esc(m.label)} · ${esc(m.time)} · ~${m.kcal} kcal · ${m.protein} g P</h3><textarea data-pm="${i}" aria-label="${esc(m.label)} plan">${esc(m.plan)}</textarea>${m.veg?`<div class="mut small" style="margin:8px 0 4px">Vegetarian-day version</div><textarea data-pv="${i}" aria-label="${esc(m.label)} veg plan">${esc(m.veg)}</textarea>`:''}</div>`).join('');
   $('#planStamp').textContent=plan.updated?'Plan last changed '+plan.updated:'';
-  $('#s-prov').value=cfg.prov||'gemini';$('#s-model').value=cfg.model||'';$('#s-key').value=cfg.key||'';
+  renderDrive();$('#s-prov').value=cfg.prov||'gemini';$('#s-model').value=cfg.model||'';$('#s-key').value=cfg.key||'';
 }
-async function savePlanDoc(){plan.updated=new Date().toLocaleString('en-IN');if(LS.set('fit-plan',plan))toast('Plan saved');renderPlan();render()}
+async function savePlanDoc(note){plan.updated=new Date().toLocaleString('en-IN');LS.set('fit-plan',plan);if(drive()){try{await api('savePlan',{plan,note:note||'Plan edited'});toast('Plan saved to Drive')}catch(e){toast('Plan saved here; Drive failed: '+(e.message||e))}}else toast('Plan saved');renderPlan();render()}
 
 /* ---------- history ---------- */
 async function history(){
   const body=$('#histBody');
-  try{const rows=allDays().reverse().slice(0,14);$('#charts').innerHTML=chartsHtml([...rows].reverse());
+  try{$('#histBody').innerHTML='<tr><td>Loading from Drive…</td></tr>';const rows=(await allDays()).reverse().slice(0,14);$('#charts').innerHTML=chartsHtml([...rows].reverse());
     const t=plan.targets;
     body.innerHTML=rows.length?rows.map(r=>{let k=0,p=0;for(const m of Object.values(r.meals||{})){k+=+m.kcal||0;p+=+m.protein||0}
       const w=plan.workouts[String(dt(r.date).getDay())]||{items:[]},done=Object.values(r.sets||{}).filter(x=>x&&x.done).length;
@@ -315,13 +389,13 @@ document.addEventListener('click',async e=>{
   const card=b.closest('.meal');
   if(card){const m=plan.meals.find(x=>x.key===card.dataset.k);const a=b.dataset.act;
     if(a==='photo'){if((day.meals[m.key]||{}).busy)return;const f=await pick();if(!f)return;const r0=day.meals[m.key]=Object.assign(day.meals[m.key]||{},{status:'uploading',statusMsg:'Saving photo…'});render();
-      try{const bl=await shrink(f);const id=await store(bl);const replaced=!!r0.photo;Object.assign(r0,{photo:id,at:r0.at||nowT(),photoAt:new Date().toISOString()});if(replaced){r0.kcal=0}
+      try{const bl=await shrink(f);const id=await store(bl,m.key);const replaced=!!r0.photo;Object.assign(r0,{photo:id,at:r0.at||nowT(),photoAt:new Date().toISOString()});if(replaced){r0.kcal=0}
         logEv('meal_photo',`${m.label}: photo ${replaced?'replaced':'added'} (${id})`);save();estimate(m)}
       catch(err){r0.status='error';r0.statusMsg='✕ Could not save photo: '+(err.message||err);save()}}
     if(a==='est'){const r=day.meals[m.key];if(r.busy)return;r.note=card.querySelector('[data-act=note]').value.trim();estimate(m)}
     return}
   if(b.dataset.w){const d=+b.dataset.w;day.water=Math.max(0,day.water+d);logEv('water',`${d>0?'+':''}${d} ml → ${day.water} ml`);save();toast(`Water ${(day.water/1000).toFixed(2)} L of ${(plan.targets.water/1000).toFixed(1)} L`);return}
-  if(b.dataset.up){const f=await pick();if(!f)return;const t0=b.textContent;b.textContent='Saving…';b.disabled=true;try{const id=await store(await shrink(f));day.photos[b.dataset.up]=id;logEv('photo',b.dataset.up+' photo added ('+id+')');save();toast('Photo saved')}catch(err){toast('Could not save photo')}b.textContent=t0;b.disabled=false;return}
+  if(b.dataset.up){const f=await pick();if(!f)return;const t0=b.textContent;b.textContent='Saving…';b.disabled=true;try{const id=await store(await shrink(f),b.dataset.up);day.photos[b.dataset.up]=id;logEv('photo',b.dataset.up+' photo added ('+id+')');save();toast('Photo saved')}catch(err){toast('Could not save photo')}b.textContent=t0;b.disabled=false;return}
   if(b.id==='fitBtn'){const f=$('#fitFile');f.value='';f.onchange=()=>readFit([...f.files]);f.click();return}
   if(b.id==='exportZip'){exportAll(b);return}
   if(b.id==='exportCsv'){exportCsv();return}
@@ -331,8 +405,14 @@ document.addEventListener('click',async e=>{
   if(b.id==='saveCollage'){if(!pending)return;const a=document.createElement('a');a.href=URL.createObjectURL(pending);a.download=`checkin-${date}.jpg`;document.body.appendChild(a);a.click();a.remove();return}
   if(b.id==='shareCollage'){if(!pending)return;const f=new File([pending],`checkin-${date}.jpg`,{type:'image/jpeg'});
     if(navigator.canShare&&navigator.canShare({files:[f]})){try{await navigator.share({files:[f],title:'Daily check-in '+date})}catch(err){}}else toast('Sharing not supported here — press and hold the image to save it');return}
-  if(b.id==='saveKey'){cfg={prov:$('#s-prov').value,model:$('#s-model').value.trim(),key:$('#s-key').value.trim()};LS.set('fit-cfg',cfg);$('#keyOut').textContent='Saved.';return}
-  if(b.id==='testKey'){cfg={prov:$('#s-prov').value,model:$('#s-model').value.trim(),key:$('#s-key').value.trim()};LS.set('fit-cfg',cfg);$('#keyOut').textContent='Testing…';
+  if(b.id==='driveSave'){const v=$('#d-code').value.trim();const m=v.match(/^(https:\/\/script\.google\.com\/macros\/s\/[^\s#?]+\/exec)[#?|\s]+(?:k=)?([A-Za-z0-9_-]{16,})$/);
+    if(!m){$('#driveOut').textContent='That code doesn\'t look right. Paste the whole connection code.';return}
+    cfg.drive={url:m[1],token:m[2]};LS.set('fit-cfg',cfg);$('#driveOut').textContent='Connecting…';
+    try{const o=await api('ping');cfg.drive.folder=o.folder;cfg.drive.sheet=o.sheet;LS.set('fit-cfg',cfg);renderDrive();$('#driveOut').textContent='✓ Connected. Moving data already on this phone to Drive…';await migrate();await loadPlan();await loadDay();renderPlan()}
+    catch(e){$('#driveOut').textContent='✕ '+(e.message||e)}return}
+  if(b.id==='driveMove'){$('#driveOut').textContent='Moving…';await migrate();return}
+  if(b.id==='saveKey'){cfg=Object.assign(cfg,{prov:$('#s-prov').value,model:$('#s-model').value.trim(),key:$('#s-key').value.trim()});LS.set('fit-cfg',cfg);$('#keyOut').textContent='Saved.';return}
+  if(b.id==='testKey'){cfg=Object.assign(cfg,{prov:$('#s-prov').value,model:$('#s-model').value.trim(),key:$('#s-key').value.trim()});LS.set('fit-cfg',cfg);$('#keyOut').textContent='Testing…';
     try{const t=await ask('Reply with exactly: OK');$('#keyOut').textContent=/ok/i.test(t)?'Working. Photo estimates are on.':'Got a reply, but an odd one: '+t.slice(0,80)}catch(err){$('#keyOut').textContent='Not working: '+(err.message||err)}return}
   if(b.id==='exportBtn'){const data={plan:LS.get('fit-plan',null),days:Object.keys(localStorage).filter(k=>k.startsWith('fit-day-')).map(k=>LS.get(k,null))};const t=JSON.stringify(data);$('#backupBox').value=t;
     try{await navigator.clipboard.writeText(t);toast('Backup copied — paste it in your notes or email it to yourself')}catch(err){toast('Backup is in the box — select and copy it')}return}
@@ -360,7 +440,7 @@ Reply with ONLY JSON: {"summary":["each change in one short line, with old → n
       if(!j.plan||!j.plan.meals||!j.plan.workouts||!j.plan.targets)throw new Error('Plan came back incomplete — try again');
       $('#chgApply')._new=j.plan;$('#chgOut').textContent='Changes found:\n• '+(j.summary||['(no summary)']).join('\n• ');$('#chgActs').hidden=false;
     }catch(err){$('#chgOut').textContent='Could not update: '+(err.message||err)}b.disabled=false;return}
-  if(b.id==='chgApply'){plan=Object.assign(structuredClone(DEFAULT),b._new);for(const k in plan.workouts)plan.workouts[k].items=(plan.workouts[k].items||[]).map(x=>Array.isArray(x)?x:[String(x.name||x),String(x.sets||'')]);{const pl=LS.get('fit-planlog',[]);pl.push({t:new Date().toISOString(),changes:$('#chgOut').textContent});LS.set('fit-planlog',pl)}logEv('plan_change',$('#chgOut').textContent.replace(/\n/g,' '));await savePlanDoc();$('#chgActs').hidden=true;$('#chgOut').textContent='New plan saved. Today, Workout and the coach now use it.';$('#chg').value='';chgFiles=[];$('#chgFiles').textContent='';return}
+  if(b.id==='chgApply'){plan=Object.assign(structuredClone(DEFAULT),b._new);for(const k in plan.workouts)plan.workouts[k].items=(plan.workouts[k].items||[]).map(x=>Array.isArray(x)?x:[String(x.name||x),String(x.sets||'')]);{const pl=LS.get('fit-planlog',[]);pl.push({t:new Date().toISOString(),changes:$('#chgOut').textContent});LS.set('fit-planlog',pl)}logEv('plan_change',$('#chgOut').textContent.replace(/\n/g,' '));await savePlanDoc($('#chgOut').textContent);$('#chgActs').hidden=true;$('#chgOut').textContent='New plan saved. Today, Workout and the coach now use it.';$('#chg').value='';chgFiles=[];$('#chgFiles').textContent='';return}
   if(b.id==='chgCancel'){$('#chgActs').hidden=true;$('#chgOut').textContent='';return}
 });
 document.addEventListener('change',e=>{
@@ -377,7 +457,7 @@ function route(){const v=(location.hash||'#today').slice(1);const ok=['today','w
   if(ok==='plan')renderPlan();if(ok==='history')history();window.scrollTo(0,0)}
 addEventListener('hashchange',route);
 $('#histBody').addEventListener('click',e=>{const tr=e.target.closest('tr[data-d]');if(!tr)return;date=tr.dataset.d;location.hash='#today';loadDay()});
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){render()}});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){render();if(dirty)pushDay()}else if(dirty){pushDay()}});
 setInterval(render,5*60*1000);
 
 route();render();
