@@ -26,6 +26,7 @@ const DEFAULT={
 };
 let plan=structuredClone(DEFAULT), date=ymd(new Date()), day=blank(), loaded=true, pending=null;
 const LS={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){toast('Phone storage is full — delete old photos or back up');return false}}};
+let chgFiles=[];
 let cfg=LS.get('fit-cfg',{prov:'gemini',model:'',key:''});
 const local={}; // asset id -> object URL / blob
 function ymd(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
@@ -64,15 +65,15 @@ function json(t){const a=t.indexOf('{'),b=t.lastIndexOf('}');if(a<0||b<a)throw n
 const b64=b=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(String(f.result).split(',')[1]);f.readAsDataURL(b)});
 async function ask(prompt,images=[]){
   if(!cfg.key)throw new Error('Add your AI key in the Plan tab first');
-  const imgs=await Promise.all(images.map(b64));
+  const imgs=await Promise.all(images.map(async b=>({d:await b64(b),t:b.type==='application/pdf'?'application/pdf':(b.type&&b.type.startsWith('image/')?b.type:'image/jpeg')})));
   if(cfg.prov==='anthropic'){
     const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':cfg.key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
-      body:JSON.stringify({model:cfg.model||'claude-haiku-5-5',max_tokens:2000,messages:[{role:'user',content:[...imgs.map(d=>({type:'image',source:{type:'base64',media_type:'image/jpeg',data:d}})),{type:'text',text:prompt}]}]})});
+      body:JSON.stringify({model:cfg.model||'claude-haiku-5-5',max_tokens:8000,messages:[{role:'user',content:[...imgs.map(x=>x.t==='application/pdf'?{type:'document',source:{type:'base64',media_type:'application/pdf',data:x.d}}:{type:'image',source:{type:'base64',media_type:x.t,data:x.d}}),{type:'text',text:prompt}]}]})});
     const j=await r.json();if(!r.ok)throw new Error(j.error&&j.error.message||('HTTP '+r.status));return (j.content||[]).map(c=>c.text||'').join('');
   }
   const model=cfg.model||'gemini-flash-latest';
   const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent',{method:'POST',headers:{'content-type':'application/json','x-goog-api-key':cfg.key},
-    body:JSON.stringify({contents:[{parts:[...imgs.map(d=>({inline_data:{mime_type:'image/jpeg',data:d}})),{text:prompt}]}]})});
+    body:JSON.stringify({contents:[{parts:[...imgs.map(x=>({inline_data:{mime_type:x.t,data:x.d}})),{text:prompt}]}]})});
   const j=await r.json();if(!r.ok)throw new Error(j.error&&j.error.message||('HTTP '+r.status));
   return ((j.candidates||[])[0]?.content?.parts||[]).map(p=>p.text||'').join('');
 }
@@ -217,12 +218,23 @@ document.addEventListener('click',async e=>{
     b.disabled=false;return}
   if(b.id==='savePlan'){for(const k in plan.targets){const v=+$('#t-'+k).value;if(v>0)plan.targets[k]=v}
     $$('[data-pm]').forEach(t=>plan.meals[+t.dataset.pm].plan=t.value.trim());$$('[data-pv]').forEach(t=>plan.meals[+t.dataset.pv].veg=t.value.trim());await savePlanDoc();return}
-  if(b.id==='chgBtn'){const txt=$('#chg').value.trim();if(!txt)return;b.disabled=true;$('#chgOut').textContent='Rewriting the plan…';
-    try{const j=json(await ask(`Update this fitness plan JSON with the trainer's change. Keep the exact same structure and keys; workouts are keyed by JS weekday ("0"=Sunday…"6"=Saturday), each item is [exercise, sets/reps]. Change only what the trainer's message changes, and keep meal kcal/protein targets realistic.\nCurrent plan: ${JSON.stringify(plan)}\nTrainer's change: ${JSON.stringify(txt)}\nReply with ONLY JSON: {"summary":["each change in one short line"],"plan":{...full updated plan...}}`));
-      if(!j.plan||!j.plan.meals||!j.plan.workouts||!j.plan.targets)throw new Error('Plan came back incomplete');
-      b._new=j.plan;$('#chgOut').textContent='Changes:\n• '+(j.summary||[]).join('\n• ');$('#chgActs').hidden=false;$('#chgApply')._new=j.plan;
+  if(b.id==='chgAttach'){const f=$('#chgFile');f.value='';f.onchange=async()=>{const fs=[...f.files];chgFiles=[];for(const x of fs){chgFiles.push(x.type==='application/pdf'?x:await shrink(x,1800))}$('#chgFiles').textContent=fs.length?fs.length+' file(s) attached: '+fs.map(x=>x.name).join(', '):''};f.click();return}
+  if(b.id==='chgBtn'){const txt=$('#chg').value.trim();if(!txt&&!chgFiles.length){toast('Attach the trainer\'s file or type the change');return}b.disabled=true;$('#chgOut').textContent='Reading and rewriting your plan…';
+    try{const j=json(await ask(`You maintain a client's fitness plan as JSON. The trainer has sent an update${chgFiles.length?' (attached photos/PDF — read every page carefully, including tables, portions in grams, sets × reps, cardio and step targets)':''}.
+Current plan JSON: ${JSON.stringify(plan)}
+Client's note: ${txt?JSON.stringify(txt):'none'}
+Rules:
+- Keep the exact same JSON structure and keys. workouts are keyed by JS weekday ("0"=Sunday … "6"=Saturday); each item is [exercise, "sets × reps · notes"]; name is the session name.
+- meals: keep key/label/time/kcal/protein/plan/veg. If the trainer adds or removes a meal, add or remove it (key: short lowercase id). Put exact portions in plan; write a vegetarian version in veg (vegDays rule: ${plan.vegRule}) unless the meal is already vegetarian.
+- targets: kcal, protein, carbs, fat, water (ml), steps, cardio (minutes per training day). Update any the trainer states; recompute kcal/protein per meal from the portions.
+- cardioNote: the cardio instruction in one line.
+- If the update is a full new plan, replace everything it covers. If it is partial, change only what it changes.
+- Keep client, vegDays and vegRule unless the trainer changes them.
+Reply with ONLY JSON: {"summary":["each change in one short line, with old → new values"],"plan":{...full updated plan...}}`,chgFiles));
+      if(!j.plan||!j.plan.meals||!j.plan.workouts||!j.plan.targets)throw new Error('Plan came back incomplete — try again');
+      $('#chgApply')._new=j.plan;$('#chgOut').textContent='Changes found:\n• '+(j.summary||['(no summary)']).join('\n• ');$('#chgActs').hidden=false;
     }catch(err){$('#chgOut').textContent='Could not update: '+(err.message||err)}b.disabled=false;return}
-  if(b.id==='chgApply'){plan=Object.assign(structuredClone(DEFAULT),b._new);await savePlanDoc();$('#chgActs').hidden=true;$('#chgOut').textContent='New plan saved.';$('#chg').value='';return}
+  if(b.id==='chgApply'){plan=Object.assign(structuredClone(DEFAULT),b._new);for(const k in plan.workouts)plan.workouts[k].items=(plan.workouts[k].items||[]).map(x=>Array.isArray(x)?x:[String(x.name||x),String(x.sets||'')]);await savePlanDoc();$('#chgActs').hidden=true;$('#chgOut').textContent='New plan saved. Today, Workout and the coach now use it.';$('#chg').value='';chgFiles=[];$('#chgFiles').textContent='';return}
   if(b.id==='chgCancel'){$('#chgActs').hidden=true;$('#chgOut').textContent='';return}
 });
 document.addEventListener('change',e=>{

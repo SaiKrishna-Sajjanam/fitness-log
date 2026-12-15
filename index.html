@@ -122,9 +122,11 @@ section.view{display:none;padding:20px 0 8px}section.view.on{display:block}
 <section class="view" id="v-plan">
   <h2 class="sec">Trainer changed something?</h2>
   <div class="card">
-    <p class="mut" style="margin:0 0 8px">Paste the trainer's message or describe the change. It will rewrite the plan; you check it before saving.</p>
-    <textarea id="chg" rows="4" placeholder="e.g. From Monday: dinner rice 150 g, cardio 45 min, swap RDL for good mornings"></textarea>
-    <div class="row" style="margin-top:8px"><button class="pri" id="chgBtn">Update plan</button></div>
+    <p class="mut" style="margin:0 0 8px">Attach the trainer's new diet or workout PDF, screenshots or photos, and/or type the change. The app reads them, rewrites your meals, targets and workouts, and shows you every change before saving.</p>
+    <textarea id="chg" rows="4" placeholder="Optional note, e.g. From Monday: dinner rice 150 g, cardio 45 min"></textarea>
+    <div class="row" style="margin-top:8px"><button id="chgAttach">Attach photos or PDF</button><button class="pri" id="chgBtn">Update plan</button></div>
+    <div id="chgFiles" class="mut small" style="margin-top:6px"></div>
+    <input type="file" id="chgFile" accept="image/*,application/pdf" multiple hidden>
     <div id="chgOut" style="white-space:pre-wrap;margin-top:10px"></div>
     <div class="row" id="chgActs" hidden><button class="pri" id="chgApply">Save new plan</button><button id="chgCancel">Discard</button></div>
   </div>
