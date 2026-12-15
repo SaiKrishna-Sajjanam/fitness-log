@@ -14,7 +14,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;800&display=swap" rel="stylesheet">
 <style>
-:root{color-scheme:light dark;--bg:light-dark(#fff,#0f1011);--ink:light-dark(#141414,#f2f2ef);--mut:light-dark(#5b5f66,#a2a6ac);--line:light-dark(#e4e4df,#2a2c2f);--card:light-dark(#f4f4f0,#18191b);--deep:light-dark(#0e3b3c,#0b2c2d);--acc:#ff4f1f;--ok:light-dark(#0a7a55,#4fd39b);--warn:light-dark(#b3261e,#ff8a80)}
+:root{color-scheme:light dark;--deep2:light-dark(#0e3b3c,#7fd1c7);--bg:light-dark(#fff,#0f1011);--ink:light-dark(#141414,#f2f2ef);--mut:light-dark(#5b5f66,#a2a6ac);--line:light-dark(#e4e4df,#2a2c2f);--card:light-dark(#f4f4f0,#18191b);--deep:light-dark(#0e3b3c,#0b2c2d);--acc:#ff4f1f;--ok:light-dark(#0a7a55,#4fd39b);--warn:light-dark(#b3261e,#ff8a80)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Archivo,system-ui,sans-serif;overflow-x:clip;padding-bottom:84px}
@@ -39,6 +39,7 @@ input,textarea{font-size:16px;border:1px solid var(--line);background:var(--bg);
 .bar .tr{height:12px;background:#ffffff22;border-radius:6px;overflow:hidden;margin-top:4px}
 .bar .f{height:100%;background:#fff;border-radius:6px;width:0}
 .bar.over .f{background:var(--acc)}
+.net{font-size:15px;color:#d8e6e4;margin-bottom:2px}.net b{color:#fff;font-size:18px}
 .coach{margin-top:18px;background:#00000033;border-radius:12px;padding:12px 14px}
 .coach h3{font-size:14px;color:#ffb39e;font-weight:600}
 .coach ul{margin:6px 0 0;padding-left:18px}.coach li{margin:4px 0}
@@ -68,6 +69,14 @@ section.view{display:none;padding:20px 0 8px}section.view.on{display:block}
 .est{display:flex;flex-wrap:wrap;gap:6px 14px;margin:8px 0 4px;font-size:15px}.est b{font-size:18px}
 .vd{font-size:15px;margin:4px 0}.vd.bad{color:var(--warn)}.vd.good{color:var(--ok)}
 .fix{font-size:14px;border-left:3px solid var(--acc);padding-left:8px;margin:6px 0}
+.st{font-size:14px;margin:8px 0 4px;padding:8px 10px;border-radius:8px;background:var(--bg);display:flex;gap:8px;align-items:center}
+.st.checking,.st.uploading{color:var(--deep2)}.st.done{color:var(--ok)}.st.error{color:var(--warn)}
+.spin{width:16px;height:16px;flex:none;border-radius:50%;border:2.5px solid currentColor;border-right-color:transparent;animation:sp .8s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.fg{margin-top:12px}.fgt{font-weight:800;font-size:15px;margin-bottom:6px}
+.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,150px),1fr));gap:8px}
+.fs{background:var(--bg);border-radius:10px;padding:8px 10px}.fs b{font-size:19px}.fs.ok b{color:var(--ok)}.fs.lo b{color:var(--warn)}
+.chart svg{display:block;margin-top:6px;color:var(--mut)}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row>*{flex:1 1 auto}
 .row input{flex:1 1 140px}
 @media(max-width:520px){.meal{grid-template-columns:minmax(0,1fr)}.ph{width:100%;height:200px}}
@@ -90,6 +99,15 @@ section.view{display:none;padding:20px 0 8px}section.view.on{display:block}
     <div class="card"><div class="mut small">Cardio (treadmill)</div><div class="big" id="cardioBig">0</div><div class="mut small" id="cardioT"></div>
       <div class="row" style="margin-top:10px"><input id="cardioIn" type="number" inputmode="numeric" placeholder="Minutes"><button data-up="treadmill">Photo</button></div>
       <img class="thumb" id="img-treadmill" alt="Treadmill console photo" hidden></div>
+  </div>
+
+  <h2 class="sec">Fitbit / Google Health</h2>
+  <div class="card">
+    <p class="mut" style="margin:0 0 10px">Add screenshots of the Google Health Today, Heart rate, Sleep, Activity and Exercise screens, several at once. Everything shown is read, saved for today and logged. Add newer ones anytime; values update.</p>
+    <button class="pri" id="fitBtn">Add Google Health screenshots</button>
+    <div id="fitStatus" class="st" role="status"></div>
+    <div id="fitStats"></div>
+    <input type="file" id="fitFile" accept="image/*" multiple hidden>
   </div>
 
   <h2 class="sec">Night check-in</h2>
@@ -167,6 +185,13 @@ section.view{display:none;padding:20px 0 8px}section.view.on{display:block}
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
 </style>
 <section class="view" id="v-history">
+  <h2 class="sec">Trends</h2>
+  <div id="charts"></div>
+  <h2 class="sec">Export your data</h2>
+  <div class="card">
+    <p class="mut" style="margin:0 0 10px">Everything logged with times: meals and every re-check, workouts with weights, water, steps, all Fitbit metrics, plan changes, plus all photos. The ZIP has CSV files that open in Excel or Power BI.</p>
+    <div class="row"><button class="pri" id="exportZip">Export everything (ZIP)</button><button id="exportCsv">Daily summary (CSV)</button></div>
+  </div>
   <h2 class="sec">Last 14 days</h2>
   <p class="mut small">Tap a day to open it. Red means you missed the target.</p>
   <table class="hist stack"><thead><tr><th>Day</th><th>Kcal</th><th>Protein</th><th>Water</th><th>Steps</th><th>Cardio</th><th>Workout</th></tr></thead><tbody id="histBody"><tr><td>Loading…</td></tr></tbody></table>
@@ -178,6 +203,7 @@ section.view{display:none;padding:20px 0 8px}section.view.on{display:block}
 <canvas id="cv" hidden></canvas>
 <div id="toast" role="status" style="position:fixed;left:16px;right:16px;bottom:74px;max-width:520px;margin:auto;background:var(--ink);color:var(--bg);padding:12px 14px;border-radius:10px;display:none;z-index:9"></div>
 
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script src="app.js"></script>
 </body>
 </html>
