@@ -142,15 +142,27 @@ async function ask(prompt,images=[]){
       body:JSON.stringify({model:cfg.model||'claude-haiku-5-5',max_tokens:8000,messages:[{role:'user',content:[...imgs.map(x=>x.t==='application/pdf'?{type:'document',source:{type:'base64',media_type:'application/pdf',data:x.d}}:{type:'image',source:{type:'base64',media_type:x.t,data:x.d}}),{type:'text',text:prompt}]}]})});
     const j=await r.json();if(!r.ok)throw new Error(j.error&&j.error.message||('HTTP '+r.status));return (j.content||[]).map(c=>c.text||'').join('');
   }
-  const model=cfg.model||'gemini-flash-latest';
-  const r=await post('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent',{method:'POST',headers:{'content-type':'application/json','x-goog-api-key':cfg.key},
-    body:JSON.stringify({contents:[{parts:[...imgs.map(x=>({inline_data:{mime_type:x.t,data:x.d}})),{text:prompt}]}]})});
-  const j=await r.json();if(!r.ok)throw new Error(j.error&&j.error.message||('HTTP '+r.status));
-  return ((j.candidates||[])[0]?.content?.parts||[]).map(p=>p.text||'').join('');
+  const models=[...new Set([cfg.model||'gemini-flash-latest','gemini-3.5-flash','gemini-3.1-flash-lite','gemini-2.5-flash'])];
+  const body=JSON.stringify({contents:[{parts:[...imgs.map(x=>({inline_data:{mime_type:x.t,data:x.d}})),{text:prompt}]}]});
+  let lastErr='';
+  for(const model of models){
+    for(let attempt=0;attempt<2;attempt++){
+      const r=await post('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent',{method:'POST',headers:{'content-type':'application/json','x-goog-api-key':cfg.key},body});
+      let j={};try{j=await r.json()}catch(e){}
+      if(r.ok){const t=((j.candidates||[])[0]?.content?.parts||[]).map(p=>p.text||'').join('');if(t)return t;lastErr='Empty answer';break}
+      lastErr=(j.error&&j.error.message)||('HTTP '+r.status);
+      if(r.status===400||r.status===401||r.status===403)throw new Error(/API key/i.test(lastErr)?'Your AI key is not valid — check it in the Plan tab.':lastErr);
+      if(r.status===404)break; // model not available → next model
+      if(r.status===429||r.status>=500){if(typeof setBusyMsg==='function')setBusyMsg(`AI busy — retrying${attempt?' with another model':''}…`);await new Promise(s=>setTimeout(s,2500*(attempt+1)));continue}
+      break;
+    }
+  }
+  throw new Error(/demand|overload|unavailable|quota|exhausted|rate/i.test(lastErr)?"Google's AI is very busy right now. Wait a minute, then tap Re-check.":lastErr);
 }
+let setBusyMsg=null;
 async function estimate(m){
   const rec=day.meals[m.key];if(!rec||!rec.photo)return;
-  const re=!!rec.kcal,before=re?`${rec.kcal} kcal / ${rec.protein} g P`:'';
+  const re=!!rec.kcal,before=re?`${rec.kcal} kcal / ${rec.protein} g P`:'';setBusyMsg=t=>{rec.statusMsg=t;render()};
   rec.status='checking';rec.statusMsg=re?'Re-checking with your correction…':'Reading your plate…';rec.busy=true;render();
   const veg=isVeg();const target=veg&&m.veg?m.veg:m.plan;
   const prompt=`You are a strict, precise sports-nutrition coach checking a client's meal photo against their plan.
@@ -158,7 +170,7 @@ Client: ${plan.client}
 Daily plan: ~${plan.targets.kcal} kcal, protein ${plan.targets.protein} g.
 Day: ${DN[dt(date).getDay()]}${veg?' — '+plan.vegRule:''}
 Meal: ${m.label}. Planned: ${target} Target ≈ ${m.kcal} kcal, ${m.protein} g protein.
-Client's corrections (apply ALL of them, they override the photo): ${(rec.notes||[]).concat(rec.note?[rec.note]:[]).length?JSON.stringify((rec.notes||[]).concat(rec.note?[rec.note]:[])):'none'}
+Client's corrections (apply ALL of them, they override the photo): ${(rec.notes||[]).length?JSON.stringify(rec.notes):'none'}
 Identify each food, estimate grams from plate size (Indian steel thali ≈ 28 cm, katori ≈ 150 ml) and visible oil/ghee, and calculate calories and macros. Trust the client's note over the photo where they conflict. If the photo is not food, say so.
 Be blunt. Flag anything off-plan: wrong portion, extra items, missing protein, both carb options eaten, non-veg on a veg day, too much oil.
 Reply with ONLY this JSON:
@@ -168,12 +180,12 @@ Reply with ONLY this JSON:
     const j=json(await within(ask(prompt,[b]),120000,'The AI took too long — tap '+(re?'Re-check':'Estimate')+' again.'));
     (rec.history=rec.history||[]);if(re)rec.history.push({at:rec.updatedAt||'',kcal:rec.kcal,protein:rec.protein,note:rec.prevNote||''});
     Object.assign(rec,{kcal:Math.round(+j.kcal||0),protein:Math.round(+j.protein||0),carbs:Math.round(+j.carbs||0),fat:Math.round(+j.fat||0),items:(j.items||[]).slice(0,12).map(i=>({name:String(i.name||''),grams:Math.round(+i.grams||0)})),onPlan:!!j.onPlan,verdict:String(j.verdict||''),fix:String(j.fix||''),conf:String(j.confidence||'')});
-    rec.updatedAt=new Date().toISOString();if(rec.note){(rec.notes=rec.notes||[]).push(rec.note)}const usedNote=rec.note;rec.note='';rec.prevNote=usedNote||'';rec.status='done';
+    rec.updatedAt=new Date().toISOString();const usedNote=rec.lastNote||'';rec.lastNote='';rec.note='';rec.status='done';
     rec.statusMsg=re?`✓ Updated at ${nowT()}: ${before} → ${rec.kcal} kcal / ${rec.protein} g P`:`✓ Estimated at ${nowT()}`;
     logEv(re?'meal_recheck':'meal_estimate',`${m.label}: ${rec.kcal} kcal, ${rec.protein} g P, ${rec.carbs} g C, ${rec.fat} g F${usedNote?' | correction: '+usedNote:''} | items: ${(rec.items||[]).map(i=>i.name+(i.grams?' '+i.grams+'g':'')).join(', ')}`);
     toast(re?'Updated: '+rec.kcal+' kcal':'Estimated: '+rec.kcal+' kcal');
   }catch(e){const msg=/object can not be found|NotFound|NotReadable/i.test(String(e.message||e))?'Could not read the photo. Close and reopen the app, or tap the photo to add it again.':(e.message||e);rec.status='error';rec.statusMsg='✕ '+msg;logEv('error',m.label+': '+(e.message||e))}
-  delete rec.busy;save();
+  delete rec.busy;setBusyMsg=null;save();
 }
 
 /* ---------- Fitbit / Google Health screenshots ---------- */
@@ -313,6 +325,7 @@ function render(){
     bar('Calories eaten',T.k,t.kcal,'kcal',1)+bar('Calories burned',burn,t.burn,'kcal')+bar('Protein',T.p,t.protein,'g')+bar('Water',day.water,t.water,'ml')+bar('Steps',day.steps,t.steps,'')+bar('Cardio',day.cardio,t.cardio,'min');
   renderFit();
   $('#coach').innerHTML=coach().map(x=>`<li>${esc(x)}</li>`).join('');
+  const typed={};document.querySelectorAll('.meal').forEach(c=>{const i=c.querySelector('[data-act=note]');if(i&&i.value)typed[c.dataset.k]=i.value});
   $('#meals').innerHTML=plan.meals.map(m=>{const r=day.meals[m.key]||{},p=veg&&m.veg?m.veg:m.plan;
     return`<div class="card meal" data-k="${esc(m.key)}"><button class="ph" data-act="photo" aria-label="Add ${esc(m.label)} photo">${r.photo&&src(r.photo)?`<img src="${esc(src(r.photo))}" alt="">`:(r.status==='uploading'?'Saving photo…':'Tap to add photo')}</button>
     <div><h3><span>${esc(m.label)}</span><span class="mut small">${esc(m.time)} · ~${m.kcal} kcal</span></h3>${r.at?`<div class="mut small">Logged ${esc(r.at)}${r.updatedAt?' · updated '+esc(new Date(r.updatedAt).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})):''}</div>`:''}<div class="plan">${esc(p)}</div>
@@ -320,10 +333,11 @@ function render(){
     ${r.kcal?`<div class="est"><span><b>${r.kcal}</b> kcal</span><span><b>${r.protein}</b> g P</span><span>${r.carbs} g C</span><span>${r.fat} g F</span>${r.conf?`<span class="mut small">${esc(r.conf)} confidence</span>`:''}</div>
       ${r.items&&r.items.length?`<div class="mut small">${esc(r.items.map(i=>i.name+(i.grams?' '+i.grams+' g':'')).join(' · '))}</div>`:''}
       <div class="vd ${r.onPlan?'good':'bad'}">${esc(r.verdict)}</div>${r.fix?`<div class="fix">${esc(r.fix)}</div>`:''}`:''}
-    ${(r.notes||[]).length?`<div class="small mut" style="margin-top:6px">Corrections applied: ${esc(r.notes.join(' · '))} <button data-act="clrnotes" style="min-height:28px;padding:0 8px;font-size:12px">Clear</button></div>`:''}
-    ${r.photo?`<div class="row" style="margin-top:8px"><input data-act="note" value="${esc(r.note||'')}" placeholder="Correct it: e.g. 1 scoop whey, paneer 120 g"><button data-act="est" ${r.busy?'disabled':''}>${r.busy?'Checking…':(r.kcal?'Re-check':'Estimate')}</button></div>
+    ${(r.notes||[]).length?`<div class="small mut" style="margin-top:6px">Corrections: ${esc(r.notes.join(' · '))} <button data-act="clrnotes" style="min-height:28px;padding:0 8px;font-size:12px">Clear</button></div>`:''}
+    ${r.photo?`<div class="row" style="margin-top:8px"><input data-act="note" value="" placeholder="Correct it: e.g. 1 scoop whey, paneer 120 g"><button data-act="est" ${r.busy?'disabled':''}>${r.busy?'Checking…':(r.kcal?'Re-check':'Estimate')}</button></div>
       <details class="small" style="margin-top:6px"><summary class="mut">Enter numbers yourself</summary><div class="row" style="margin-top:6px"><input data-act="k" type="number" inputmode="numeric" value="${r.kcal||''}" placeholder="kcal"><input data-act="p" type="number" inputmode="numeric" value="${r.protein||''}" placeholder="protein g"></div></details>`:''}
     </div></div>`}).join('');
+  for(const k in typed){const i=document.querySelector(`.meal[data-k="${k}"] [data-act=note]`);if(i&&!(day.meals[k]||{}).busy)i.value=typed[k]}
   $('#waterBig').textContent=(day.water/1000).toFixed(2)+' L';$('#waterT').textContent=`Target ${(t.water/1000).toFixed(1)} L`;
   $('#stepsBig').textContent=day.steps.toLocaleString();$('#stepsT').textContent=`Target ${t.steps.toLocaleString()}`;
   $('#cardioBig').textContent=day.cardio+' min';$('#cardioT').textContent=plan.cardioNote;
@@ -407,7 +421,7 @@ document.addEventListener('click',async e=>{
       try{const bl=await shrink(f);const id=await store(bl,m.key);const replaced=!!r0.photo;Object.assign(r0,{photo:id,at:r0.at||nowT(),photoAt:new Date().toISOString()});if(replaced){r0.kcal=0}
         logEv('meal_photo',`${m.label}: photo ${replaced?'replaced':'added'} (${id})`);save();estimate(m)}
       catch(err){r0.status='error';r0.statusMsg='✕ Could not save photo: '+(err.message||err);save()}}
-    if(a==='est'){const r=day.meals[m.key];if(r.busy)return;r.note=card.querySelector('[data-act=note]').value.trim();estimate(m)}
+    if(a==='est'){const r=day.meals[m.key];if(r.busy)return;const inp=card.querySelector('[data-act=note]'),v=inp.value.trim();inp.value='';if(v){(r.notes=r.notes||[]).push(v);logEv('meal_note',m.label+' correction: '+v)}r.note='';r.lastNote=v;save();estimate(m)}
     if(a==='clrnotes'){const r=day.meals[m.key];r.notes=[];logEv('meal_note','Corrections cleared for '+m.label);save();toast('Corrections cleared — tap Re-check')}
     return}
   if(b.dataset.w){const d=+b.dataset.w;day.water=Math.max(0,day.water+d);logEv('water',`${d>0?'+':''}${d} ml → ${day.water} ml`);save();toast(`Water ${(day.water/1000).toFixed(2)} L of ${(plan.targets.water/1000).toFixed(1)} L`);return}
@@ -487,7 +501,7 @@ function downloadIcs(){
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([ics],{type:'text/calendar'}));a.download='fitness-reminders.ics';document.body.appendChild(a);a.click();a.remove();
 }
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>r.update()).catch(()=>{}));
-const APPV='v9';{const s=$('#sync');if(s)s.title=APPV;const f=document.createElement('p');f.className='mut small';f.style.cssText='text-align:center;margin:24px 0 8px';f.textContent='App version '+APPV;document.querySelector('main').appendChild(f)}
+const APPV='v10';{const s=$('#sync');if(s)s.title=APPV;const f=document.createElement('p');f.className='mut small';f.style.cssText='text-align:center;margin:24px 0 8px';f.textContent='App version '+APPV;document.querySelector('main').appendChild(f)}
 if(navigator.serviceWorker)navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!window.__rl){window.__rl=1;location.reload()}});
 (async()=>{await loadPlan();await loadDay();renderPlan();if(!cfg.key)$('#sync').textContent='Set your AI key in the Plan tab';})();
 }
