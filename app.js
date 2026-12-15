@@ -486,6 +486,8 @@ function downloadIcs(){
   const ics=`BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Fitness log//EN\r\n${body}\r\nEND:VCALENDAR\r\n`;
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([ics],{type:'text/calendar'}));a.download='fitness-reminders.ics';document.body.appendChild(a);a.click();a.remove();
 }
-if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
+if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>r.update()).catch(()=>{}));
+const APPV='v9';{const s=$('#sync');if(s)s.title=APPV;const f=document.createElement('p');f.className='mut small';f.style.cssText='text-align:center;margin:24px 0 8px';f.textContent='App version '+APPV;document.querySelector('main').appendChild(f)}
+if(navigator.serviceWorker)navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!window.__rl){window.__rl=1;location.reload()}});
 (async()=>{await loadPlan();await loadDay();renderPlan();if(!cfg.key)$('#sync').textContent='Set your AI key in the Plan tab';})();
 }
