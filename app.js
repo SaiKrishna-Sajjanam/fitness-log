@@ -90,7 +90,7 @@ function allPhotoIds(){return [...Object.values(day.meals).map(m=>m.photo),...Ob
 /* IndexedDB holds a photo ONLY until it reaches Drive (offline queue), then it is deleted */
 const idb=new Promise((res,rej)=>{const r=indexedDB.open('fitlog',1);r.onupgradeneeded=()=>r.result.createObjectStore('photos');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
 async function idbPut(id,blob){const rec={type:blob.type||'image/jpeg',buf:await blob.arrayBuffer()};const d=await idb;return new Promise((res,rej)=>{const t=d.transaction('photos','readwrite');t.objectStore('photos').put(rec,id);t.oncomplete=res;t.onerror=()=>rej(t.error)})}
-async function idbGet(id){const d=await idb;return new Promise((res,rej)=>{const q=d.transaction('photos').objectStore('photos').get(id);q.onsuccess=()=>{const v=q.result;res(!v?null:(v.buf?new Blob([v.buf],{type:v.type}):v))};q.onerror=()=>rej(q.error)})}
+async function idbGet(id){const d=await idb;return new Promise((res,rej)=>{const q=d.transaction('photos').objectStore('photos').get(id);q.onsuccess=async()=>{const v=q.result;if(!v)return res(null);try{res(v.buf?new Blob([v.buf],{type:v.type}):new Blob([await v.arrayBuffer()],{type:v.type||'image/jpeg'}))}catch(e){res(null)}};q.onerror=()=>rej(q.error)})}
 async function idbDel(id){const d=await idb;return new Promise(res=>{const t=d.transaction('photos','readwrite');t.objectStore('photos').delete(id);t.oncomplete=res;t.onerror=res})}
 async function idbKeys(){const d=await idb;return new Promise(res=>{const q=d.transaction('photos').objectStore('photos').getAllKeys();q.onsuccess=()=>res(q.result||[]);q.onerror=()=>res([])})}
 async function warm(id){if(!id||local[id])return;try{let b=null;
@@ -102,7 +102,7 @@ function swapId(d,oldId,newId){let hit=false;for(const m of Object.values(d.meal
   if(d.fit&&d.fit.photos)d.fit.photos=d.fit.photos.map(x=>{if(x===oldId){hit=true;return newId}return x});return hit}
 async function flushPending(){ // upload queued photos of the open day
   if(!drive())return;for(const id of allPhotoIds().filter(x=>String(x).startsWith('p-'))){const b=await idbGet(id).catch(()=>null)||(local[id]&&local[id].blob);if(!b)continue;
-    const k=kindOfTmp(id);const o=await api('savePhoto',{kind:PHOTO_KIND(k),date,name:photoName(k),mime:b.type||'image/jpeg',b64:await b64(b)});local[o.id]=local[id];swapId(day,id,o.id);await idbDel(id)}}
+    const k=kindOfTmp(id);const o=await api('savePhoto',{kind:PHOTO_KIND(k),date,name:photoName(k),mime:b.type||'image/jpeg',b64:await b64(b)});if(local[id])local[o.id]={blob:new Blob([await local[id].blob.arrayBuffer()],{type:'image/jpeg'}),url:local[id].url};swapId(day,id,o.id);await idbDel(id)}}
 /* ---------- images ---------- */
 function pick(){return new Promise(res=>{const f=$('#file');f.value='';f.onchange=()=>res(f.files[0]||null);f.click()})}
 async function shrink(file,max=1280){
@@ -119,7 +119,11 @@ async function store(blob,name){const tmp='p-'+date+'-'+(name||'photo')+'-'+Date
   if(drive()){try{syncLabel('Uploading photo to Drive…','busy');const o=await api('savePhoto',{kind:PHOTO_KIND(name),date,name:photoName(name),mime:blob.type||'image/jpeg',b64:await b64(blob)});local[o.id]=local[tmp];return o.id}catch(e){toast('Drive upload failed — will retry')}}
   try{await idbPut(tmp,blob)}catch(e){}return tmp}
 function src(id){return id&&local[id]?local[id].url:''}
-async function blobOf(id){await warm(id);if(!local[id])throw new Error('Could not load the photo from Drive — check internet');return local[id].blob}
+async function readable(b){try{await b.slice(0,16).arrayBuffer();return true}catch(e){return false}}
+async function blobOf(id){await warm(id);
+  if(local[id]&&!(await readable(local[id].blob))){delete local[id];await warm(id)}
+  if(!local[id]||!(await readable(local[id].blob)))throw new Error(String(id).startsWith('p-')?'This photo is no longer on the phone. Tap the photo and add it again.':'Could not load the photo from Drive — check your internet and try again.');
+  return local[id].blob}
 
 /* ---------- Claude ---------- */
 function json(t){const a=t.indexOf('{'),b=t.lastIndexOf('}');if(a<0||b<a)throw new Error('No answer');return JSON.parse(t.slice(a,b+1))}
@@ -151,7 +155,7 @@ Client: ${plan.client}
 Daily plan: ~${plan.targets.kcal} kcal, protein ${plan.targets.protein} g.
 Day: ${DN[dt(date).getDay()]}${veg?' — '+plan.vegRule:''}
 Meal: ${m.label}. Planned: ${target} Target ≈ ${m.kcal} kcal, ${m.protein} g protein.
-Client's note: ${rec.note?JSON.stringify(rec.note):'none'}
+Client's corrections (apply ALL of them, they override the photo): ${(rec.notes||[]).concat(rec.note?[rec.note]:[]).length?JSON.stringify((rec.notes||[]).concat(rec.note?[rec.note]:[])):'none'}
 Identify each food, estimate grams from plate size (Indian steel thali ≈ 28 cm, katori ≈ 150 ml) and visible oil/ghee, and calculate calories and macros. Trust the client's note over the photo where they conflict. If the photo is not food, say so.
 Be blunt. Flag anything off-plan: wrong portion, extra items, missing protein, both carb options eaten, non-veg on a veg day, too much oil.
 Reply with ONLY this JSON:
@@ -159,11 +163,11 @@ Reply with ONLY this JSON:
   try{const b=await blobOf(rec.photo);const j=json(await ask(prompt,[b]));
     (rec.history=rec.history||[]);if(re)rec.history.push({at:rec.updatedAt||'',kcal:rec.kcal,protein:rec.protein,note:rec.prevNote||''});
     Object.assign(rec,{kcal:Math.round(+j.kcal||0),protein:Math.round(+j.protein||0),carbs:Math.round(+j.carbs||0),fat:Math.round(+j.fat||0),items:(j.items||[]).slice(0,12).map(i=>({name:String(i.name||''),grams:Math.round(+i.grams||0)})),onPlan:!!j.onPlan,verdict:String(j.verdict||''),fix:String(j.fix||''),conf:String(j.confidence||'')});
-    rec.updatedAt=new Date().toISOString();rec.prevNote=rec.note||'';rec.status='done';
+    rec.updatedAt=new Date().toISOString();if(rec.note){(rec.notes=rec.notes||[]).push(rec.note)}const usedNote=rec.note;rec.note='';rec.prevNote=usedNote||'';rec.status='done';
     rec.statusMsg=re?`✓ Updated at ${nowT()}: ${before} → ${rec.kcal} kcal / ${rec.protein} g P`:`✓ Estimated at ${nowT()}`;
-    logEv(re?'meal_recheck':'meal_estimate',`${m.label}: ${rec.kcal} kcal, ${rec.protein} g P, ${rec.carbs} g C, ${rec.fat} g F${rec.note?' | note: '+rec.note:''} | items: ${(rec.items||[]).map(i=>i.name+(i.grams?' '+i.grams+'g':'')).join(', ')}`);
+    logEv(re?'meal_recheck':'meal_estimate',`${m.label}: ${rec.kcal} kcal, ${rec.protein} g P, ${rec.carbs} g C, ${rec.fat} g F${usedNote?' | correction: '+usedNote:''} | items: ${(rec.items||[]).map(i=>i.name+(i.grams?' '+i.grams+'g':'')).join(', ')}`);
     toast(re?'Updated: '+rec.kcal+' kcal':'Estimated: '+rec.kcal+' kcal');
-  }catch(e){rec.status='error';rec.statusMsg='✕ '+(e.message||e)+' — tap '+(re?'Re-check':'Estimate')+' to try again.';logEv('error',m.label+': '+(e.message||e))}
+  }catch(e){const msg=/object can not be found|NotFound|NotReadable/i.test(String(e.message||e))?'Could not read the photo. Close and reopen the app, or tap the photo to add it again.':(e.message||e);rec.status='error';rec.statusMsg='✕ '+msg;logEv('error',m.label+': '+(e.message||e))}
   delete rec.busy;save();
 }
 
@@ -311,7 +315,8 @@ function render(){
     ${r.kcal?`<div class="est"><span><b>${r.kcal}</b> kcal</span><span><b>${r.protein}</b> g P</span><span>${r.carbs} g C</span><span>${r.fat} g F</span>${r.conf?`<span class="mut small">${esc(r.conf)} confidence</span>`:''}</div>
       ${r.items&&r.items.length?`<div class="mut small">${esc(r.items.map(i=>i.name+(i.grams?' '+i.grams+' g':'')).join(' · '))}</div>`:''}
       <div class="vd ${r.onPlan?'good':'bad'}">${esc(r.verdict)}</div>${r.fix?`<div class="fix">${esc(r.fix)}</div>`:''}`:''}
-    ${r.photo?`<div class="row" style="margin-top:8px"><input data-act="note" value="${esc(r.note||'')}" placeholder="Correct it: e.g. paneer 120 g, 1 tsp oil"><button data-act="est" ${r.busy?'disabled':''}>${r.busy?'Checking…':(r.kcal?'Re-check':'Estimate')}</button></div>
+    ${(r.notes||[]).length?`<div class="small mut" style="margin-top:6px">Corrections applied: ${esc(r.notes.join(' · '))} <button data-act="clrnotes" style="min-height:28px;padding:0 8px;font-size:12px">Clear</button></div>`:''}
+    ${r.photo?`<div class="row" style="margin-top:8px"><input data-act="note" value="${esc(r.note||'')}" placeholder="Correct it: e.g. 1 scoop whey, paneer 120 g"><button data-act="est" ${r.busy?'disabled':''}>${r.busy?'Checking…':(r.kcal?'Re-check':'Estimate')}</button></div>
       <details class="small" style="margin-top:6px"><summary class="mut">Enter numbers yourself</summary><div class="row" style="margin-top:6px"><input data-act="k" type="number" inputmode="numeric" value="${r.kcal||''}" placeholder="kcal"><input data-act="p" type="number" inputmode="numeric" value="${r.protein||''}" placeholder="protein g"></div></details>`:''}
     </div></div>`}).join('');
   $('#waterBig').textContent=(day.water/1000).toFixed(2)+' L';$('#waterT').textContent=`Target ${(t.water/1000).toFixed(1)} L`;
@@ -331,7 +336,7 @@ async function migrate(){
   try{const keys=Object.keys(localStorage).filter(k=>k.startsWith('fit-day-'));
     for(const k of keys){const d=LS.get(k,null);if(!d||!d.date)continue;
       const ids=[...Object.values(d.meals||{}).map(m=>m.photo),...Object.values(d.photos||{}),...((d.fit||{}).photos||[])].filter(x=>x&&String(x).startsWith('p-'));
-      for(const id of ids){const b=await idbGet(id).catch(()=>null);if(!b)continue;out.textContent=`Uploading photos… ${++np}`;const k=kindOfTmp(id);const o=await api('savePhoto',{kind:PHOTO_KIND(k),date:d.date,name:photoName(k),mime:b.type||'image/jpeg',b64:await b64(b)});swapId(d,id,o.id);if(d.date===date)swapId(day,id,o.id);local[o.id]=local[id];await idbDel(id)}
+      for(const id of ids){const b=await idbGet(id).catch(()=>null);if(!b)continue;out.textContent=`Uploading photos… ${++np}`;const k=kindOfTmp(id);const o=await api('savePhoto',{kind:PHOTO_KIND(k),date:d.date,name:photoName(k),mime:b.type||'image/jpeg',b64:await b64(b)});swapId(d,id,o.id);if(d.date===date)swapId(day,id,o.id);local[o.id]={blob:new Blob([await b.arrayBuffer()],{type:'image/jpeg'}),url:URL.createObjectURL(b)};await idbDel(id)}
       const w=plan.workouts[String(dt(d.date).getDay())]||{name:'Rest',items:[]};
       const nl=(d.log||[]).filter(e=>!e.s).map(e=>Object.assign({},e));for(const e of d.log||[])e.s=1;
       await api('saveDay',{date:d.date,day:d,newLog:nl,labels:{weekday:DN[dt(d.date).getDay()],workout:w.name,exercises:w.items,meals:Object.fromEntries(plan.meals.map(m=>[m.key,m.label])),fitLabels:FIT.map(x=>[x[0],x[1],x[2]])}});
@@ -398,6 +403,7 @@ document.addEventListener('click',async e=>{
         logEv('meal_photo',`${m.label}: photo ${replaced?'replaced':'added'} (${id})`);save();estimate(m)}
       catch(err){r0.status='error';r0.statusMsg='✕ Could not save photo: '+(err.message||err);save()}}
     if(a==='est'){const r=day.meals[m.key];if(r.busy)return;r.note=card.querySelector('[data-act=note]').value.trim();estimate(m)}
+    if(a==='clrnotes'){const r=day.meals[m.key];r.notes=[];logEv('meal_note','Corrections cleared for '+m.label);save();toast('Corrections cleared — tap Re-check')}
     return}
   if(b.dataset.w){const d=+b.dataset.w;day.water=Math.max(0,day.water+d);logEv('water',`${d>0?'+':''}${d} ml → ${day.water} ml`);save();toast(`Water ${(day.water/1000).toFixed(2)} L of ${(plan.targets.water/1000).toFixed(1)} L`);return}
   if(b.dataset.up){const f=await pick();if(!f)return;const t0=b.textContent;b.textContent='Saving…';b.disabled=true;try{const id=await store(await shrink(f),b.dataset.up);day.photos[b.dataset.up]=id;logEv('photo',b.dataset.up+' photo added ('+id+')');save();toast('Photo saved')}catch(err){toast('Could not save photo')}b.textContent=t0;b.disabled=false;return}
@@ -448,6 +454,7 @@ Reply with ONLY JSON: {"summary":["each change in one short line, with old → n
   if(b.id==='chgApply'){plan=Object.assign(structuredClone(DEFAULT),b._new);for(const k in plan.workouts)plan.workouts[k].items=(plan.workouts[k].items||[]).map(x=>Array.isArray(x)?x:[String(x.name||x),String(x.sets||'')]);{const pl=LS.get('fit-planlog',[]);pl.push({t:new Date().toISOString(),changes:$('#chgOut').textContent});LS.set('fit-planlog',pl)}logEv('plan_change',$('#chgOut').textContent.replace(/\n/g,' '));await savePlanDoc($('#chgOut').textContent);$('#chgActs').hidden=true;$('#chgOut').textContent='New plan saved. Today, Workout and the coach now use it.';$('#chg').value='';chgFiles=[];$('#chgFiles').textContent='';return}
   if(b.id==='chgCancel'){$('#chgActs').hidden=true;$('#chgOut').textContent='';return}
 });
+document.addEventListener('input',e=>{const el=e.target;if(el.dataset&&el.dataset.act==='note'){const c=el.closest('.meal'),r=c&&day.meals[c.dataset.k];if(r&&r.status==='error'){r.status='';r.statusMsg='';const st=c.querySelector('.st');if(st)st.remove()}}});
 document.addEventListener('change',e=>{
   const el=e.target;
   if(el.id==='stepsIn'){day.steps=Math.max(0,parseInt(el.value)||0);logEv('steps','Steps set to '+day.steps);save();toast('Steps saved')}
