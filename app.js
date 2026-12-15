@@ -137,16 +137,22 @@ async function ask(prompt,images=[]){
   if(!cfg.key)throw new Error('Add your AI key in the Plan tab first');
   images=await Promise.all(images.map(fresh));
   const imgs=await Promise.all(images.map(async b=>({d:await b64(b),t:b.type==='application/pdf'?'application/pdf':(b.type&&b.type.startsWith('image/')?b.type:'image/jpeg')})));
-  if(cfg.prov==='anthropic'){
-    const r=await post('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':cfg.key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
-      body:JSON.stringify({model:cfg.model||'claude-haiku-5-5',max_tokens:8000,messages:[{role:'user',content:[...imgs.map(x=>x.t==='application/pdf'?{type:'document',source:{type:'base64',media_type:'application/pdf',data:x.d}}:{type:'image',source:{type:'base64',media_type:x.t,data:x.d}}),{type:'text',text:prompt}]}]})});
-    const j=await r.json();if(!r.ok)throw new Error(j.error&&j.error.message||('HTTP '+r.status));return (j.content||[]).map(c=>c.text||'').join('');
-  }
+  const claude=async(key,model)=>{
+    const r=await post('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
+      body:JSON.stringify({model,max_tokens:8000,messages:[{role:'user',content:[...imgs.map(x=>x.t==='application/pdf'?{type:'document',source:{type:'base64',media_type:'application/pdf',data:x.d}}:{type:'image',source:{type:'base64',media_type:x.t,data:x.d}}),{type:'text',text:prompt}]}]})});
+    const j=await r.json();if(!r.ok)throw new Error(/credit|balance|billing/i.test((j.error&&j.error.message)||'')?'Claude account has no credit — top up at platform.claude.com.':(j.error&&j.error.message||('HTTP '+r.status)));return (j.content||[]).map(c=>c.text||'').join('');
+  };
+  if(cfg.prov==='anthropic')return claude(cfg.key,cfg.model||'claude-haiku-5-5');
+  try{return await gemini()}catch(e){
+    if(cfg.backupKey&&!/not valid/i.test(e.message||'')){if(typeof setBusyMsg==='function'&&setBusyMsg)setBusyMsg('Gemini busy — using Claude backup…');lastProvider='Claude (backup)';return claude(cfg.backupKey,'claude-haiku-5-5')}
+    throw e}
+  async function gemini(){
   const models=[...new Set([cfg.model||'gemini-flash-latest','gemini-3.5-flash','gemini-3.1-flash-lite','gemini-2.5-flash'])];
+  if(cfg.backupKey)models.splice(2);const tries=cfg.backupKey?1:2;
   const body=JSON.stringify({contents:[{parts:[...imgs.map(x=>({inline_data:{mime_type:x.t,data:x.d}})),{text:prompt}]}]});
   let lastErr='';
   for(const model of models){
-    for(let attempt=0;attempt<2;attempt++){
+    for(let attempt=0;attempt<tries;attempt++){
       const r=await post('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent',{method:'POST',headers:{'content-type':'application/json','x-goog-api-key':cfg.key},body});
       let j={};try{j=await r.json()}catch(e){}
       if(r.ok){const t=((j.candidates||[])[0]?.content?.parts||[]).map(p=>p.text||'').join('');if(t)return t;lastErr='Empty answer';break}
@@ -158,11 +164,12 @@ async function ask(prompt,images=[]){
     }
   }
   throw new Error(/demand|overload|unavailable|quota|exhausted|rate/i.test(lastErr)?"Google's AI is very busy right now. Wait a minute, then tap Re-check.":lastErr);
+  }
 }
-let setBusyMsg=null;
+let setBusyMsg=null,lastProvider='';
 async function estimate(m){
   const rec=day.meals[m.key];if(!rec||!rec.photo)return;
-  const re=!!rec.kcal,before=re?`${rec.kcal} kcal / ${rec.protein} g P`:'';setBusyMsg=t=>{rec.statusMsg=t;render()};
+  const re=!!rec.kcal,before=re?`${rec.kcal} kcal / ${rec.protein} g P`:'';setBusyMsg=t=>{rec.statusMsg=t;render()};lastProvider='';
   rec.status='checking';rec.statusMsg=re?'Re-checking with your correction…':'Reading your plate…';rec.busy=true;render();
   const veg=isVeg();const target=veg&&m.veg?m.veg:m.plan;
   const prompt=`You are a strict, precise sports-nutrition coach checking a client's meal photo against their plan.
@@ -181,7 +188,7 @@ Reply with ONLY this JSON:
     (rec.history=rec.history||[]);if(re)rec.history.push({at:rec.updatedAt||'',kcal:rec.kcal,protein:rec.protein,note:rec.prevNote||''});
     Object.assign(rec,{kcal:Math.round(+j.kcal||0),protein:Math.round(+j.protein||0),carbs:Math.round(+j.carbs||0),fat:Math.round(+j.fat||0),items:(j.items||[]).slice(0,12).map(i=>({name:String(i.name||''),grams:Math.round(+i.grams||0)})),onPlan:!!j.onPlan,verdict:String(j.verdict||''),fix:String(j.fix||''),conf:String(j.confidence||'')});
     rec.updatedAt=new Date().toISOString();const usedNote=rec.lastNote||'';rec.lastNote='';rec.note='';rec.status='done';
-    rec.statusMsg=re?`✓ Updated at ${nowT()}: ${before} → ${rec.kcal} kcal / ${rec.protein} g P`:`✓ Estimated at ${nowT()}`;
+    rec.statusMsg=(lastProvider?'['+lastProvider+'] ':'')+(re?`✓ Updated at ${nowT()}: ${before} → ${rec.kcal} kcal / ${rec.protein} g P`:`✓ Estimated at ${nowT()}`);lastProvider='';
     logEv(re?'meal_recheck':'meal_estimate',`${m.label}: ${rec.kcal} kcal, ${rec.protein} g P, ${rec.carbs} g C, ${rec.fat} g F${usedNote?' | correction: '+usedNote:''} | items: ${(rec.items||[]).map(i=>i.name+(i.grams?' '+i.grams+'g':'')).join(', ')}`);
     toast(re?'Updated: '+rec.kcal+' kcal':'Estimated: '+rec.kcal+' kcal');
   }catch(e){const msg=/object can not be found|NotFound|NotReadable/i.test(String(e.message||e))?'Could not read the photo. Close and reopen the app, or tap the photo to add it again.':(e.message||e);rec.status='error';rec.statusMsg='✕ '+msg;logEv('error',m.label+': '+(e.message||e))}
@@ -372,7 +379,7 @@ function renderPlan(){
   $('#targets').innerHTML=Object.keys(L).map(k=>`<div><label for="t-${k}">${L[k]}</label><input id="t-${k}" type="number" inputmode="numeric" value="${t[k]}"></div>`).join('');
   $('#planMeals').innerHTML=plan.meals.map((m,i)=>`<div class="card pl"><h3>${esc(m.label)} · ${esc(m.time)} · ~${m.kcal} kcal · ${m.protein} g P</h3><textarea data-pm="${i}" aria-label="${esc(m.label)} plan">${esc(m.plan)}</textarea>${m.veg?`<div class="mut small" style="margin:8px 0 4px">Vegetarian-day version</div><textarea data-pv="${i}" aria-label="${esc(m.label)} veg plan">${esc(m.veg)}</textarea>`:''}</div>`).join('');
   $('#planStamp').textContent=plan.updated?'Plan last changed '+plan.updated:'';
-  renderDrive();$('#s-prov').value=cfg.prov||'gemini';$('#s-model').value=cfg.model||'';$('#s-key').value=cfg.key||'';
+  renderDrive();$('#s-prov').value=cfg.prov||'gemini';$('#s-model').value=cfg.model||'';$('#s-key').value=cfg.key||'';$('#s-bkey').value=cfg.backupKey||'';
 }
 async function savePlanDoc(note){plan.updated=new Date().toLocaleString('en-IN');LS.set('fit-plan',plan);if(drive()){try{await api('savePlan',{plan,note:note||'Plan edited'});toast('Plan saved to Drive')}catch(e){toast('Plan saved here; Drive failed: '+(e.message||e))}}else toast('Plan saved');renderPlan();render()}
 
@@ -441,9 +448,11 @@ document.addEventListener('click',async e=>{
     try{const o=await api('ping');cfg.drive.folder=o.folder;cfg.drive.sheet=o.sheet;LS.set('fit-cfg',cfg);renderDrive();$('#driveOut').textContent='✓ Connected. Moving data already on this phone to Drive…';await migrate();await loadPlan();await loadDay();renderPlan()}
     catch(e){$('#driveOut').textContent='✕ '+(e.message||e)}return}
   if(b.id==='driveMove'){$('#driveOut').textContent='Moving…';await migrate();return}
-  if(b.id==='saveKey'){cfg=Object.assign(cfg,{prov:$('#s-prov').value,model:$('#s-model').value.trim(),key:$('#s-key').value.trim()});LS.set('fit-cfg',cfg);$('#keyOut').textContent='Saved.';return}
-  if(b.id==='testKey'){cfg=Object.assign(cfg,{prov:$('#s-prov').value,model:$('#s-model').value.trim(),key:$('#s-key').value.trim()});LS.set('fit-cfg',cfg);$('#keyOut').textContent='Testing…';
-    try{const t=await ask('Reply with exactly: OK');$('#keyOut').textContent=/ok/i.test(t)?'Working. Photo estimates are on.':'Got a reply, but an odd one: '+t.slice(0,80)}catch(err){$('#keyOut').textContent='Not working: '+(err.message||err)}return}
+  if(b.id==='saveKey'){cfg=Object.assign(cfg,{prov:$('#s-prov').value,model:$('#s-model').value.trim(),key:$('#s-key').value.trim(),backupKey:$('#s-bkey').value.trim()});LS.set('fit-cfg',cfg);$('#keyOut').textContent='Saved.';return}
+  if(b.id==='testKey'){cfg=Object.assign(cfg,{prov:$('#s-prov').value,model:$('#s-model').value.trim(),key:$('#s-key').value.trim(),backupKey:$('#s-bkey').value.trim()});LS.set('fit-cfg',cfg);$('#keyOut').textContent='Testing…';
+    let out='';try{const t=await ask('Reply with exactly: OK');out=/ok/i.test(t)?'✓ Main AI working.':'Main AI replied oddly: '+t.slice(0,60)}catch(err){out='✕ Main AI: '+(err.message||err)}
+    if(cfg.backupKey&&cfg.prov!=='anthropic'){$('#keyOut').textContent=out+' Testing Claude backup…';try{const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':cfg.backupKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model:'claude-haiku-5-5',max_tokens:10,messages:[{role:'user',content:'Reply with exactly: OK'}]})});const jj=await r.json();out+=r.ok?' ✓ Claude backup working.':' ✕ Claude backup: '+((jj.error&&jj.error.message)||r.status)}catch(err){out+=' ✕ Claude backup: '+(err.message||err)}}
+    $('#keyOut').textContent=out;return}
   if(b.id==='exportBtn'){const data={plan:LS.get('fit-plan',null),days:Object.keys(localStorage).filter(k=>k.startsWith('fit-day-')).map(k=>LS.get(k,null))};const t=JSON.stringify(data);$('#backupBox').value=t;
     try{await navigator.clipboard.writeText(t);toast('Backup copied — paste it in your notes or email it to yourself')}catch(err){toast('Backup is in the box — select and copy it')}return}
   if(b.id==='importBtn'){try{const d=JSON.parse($('#backupBox').value);if(d.plan)LS.set('fit-plan',d.plan);let n=0;for(const x of d.days||[])if(x&&x.date){LS.set('fit-day-'+x.date,x);n++}await loadPlan();await loadDay();renderPlan();toast('Restored '+n+' days')}catch(err){toast('That backup text is not valid')}return}
@@ -501,7 +510,7 @@ function downloadIcs(){
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([ics],{type:'text/calendar'}));a.download='fitness-reminders.ics';document.body.appendChild(a);a.click();a.remove();
 }
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>r.update()).catch(()=>{}));
-const APPV='v10';{const s=$('#sync');if(s)s.title=APPV;const f=document.createElement('p');f.className='mut small';f.style.cssText='text-align:center;margin:24px 0 8px';f.textContent='App version '+APPV;document.querySelector('main').appendChild(f)}
+const APPV='v11';{const s=$('#sync');if(s)s.title=APPV;const f=document.createElement('p');f.className='mut small';f.style.cssText='text-align:center;margin:24px 0 8px';f.textContent='App version '+APPV;document.querySelector('main').appendChild(f)}
 if(navigator.serviceWorker)navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!window.__rl){window.__rl=1;location.reload()}});
 (async()=>{await loadPlan();await loadDay();renderPlan();if(!cfg.key)$('#sync').textContent='Set your AI key in the Plan tab';})();
 }

@@ -166,6 +166,7 @@ section.view{display:none;padding:20px 0 8px}section.view.on{display:block}
       <div><label for="s-model">Model</label><input id="s-model" placeholder="gemini-flash-latest"></div>
     </div>
     <div style="margin-top:10px"><label class="small mut" for="s-key">API key</label><input id="s-key" type="password" autocomplete="off" placeholder="Paste your key"></div>
+    <div style="margin-top:10px"><label class="small mut" for="s-bkey">Backup: Claude API key (optional, used only when Gemini is busy)</label><input id="s-bkey" type="password" autocomplete="off" placeholder="sk-ant-…"></div>
     <div class="row" style="margin-top:10px"><button class="pri" id="saveKey">Save key</button><button id="testKey">Test</button></div>
     <div id="keyOut" class="small" style="margin-top:6px"></div>
   </div>
@@ -214,6 +215,6 @@ section.view{display:none;padding:20px 0 8px}section.view.on{display:block}
 <div id="toast" role="status" style="position:fixed;left:16px;right:16px;bottom:74px;max-width:520px;margin:auto;background:var(--ink);color:var(--bg);padding:12px 14px;border-radius:10px;display:none;z-index:9"></div>
 
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
-<script src="app.js?v=10"></script>
+<script src="app.js?v=11"></script>
 </body>
 </html>
