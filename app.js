@@ -41,10 +41,11 @@ function wk(){return plan.workouts[String(dt(date).getDay())]||{name:'Rest',item
 function isTraining(){const w=wk();return w.items.length&&!/rest/i.test(w.name)}
 
 /* ---------- storage: Google Drive (phone keeps only a tiny cache of the open day) ---------- */
+const within=(p,ms,msg)=>Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error(msg)),ms))]);
 const drive=()=>cfg.drive&&cfg.drive.url&&cfg.drive.token?cfg.drive:null;
 async function api(action,data={},tries=3){
   const D=drive();if(!D)throw new Error('Google Drive is not connected');let last;
-  for(let i=0;i<tries;i++){try{const r=await fetch(D.url,{method:'POST',body:JSON.stringify(Object.assign({token:D.token,action},data))});const t=await r.text();let o;try{o=JSON.parse(t)}catch(e){throw new Error('Drive connector did not answer properly — check the connection code')}
+  for(let i=0;i<tries;i++){try{const ac=new AbortController(),tt=setTimeout(()=>ac.abort(),45000);const r=await fetch(D.url,{method:'POST',body:JSON.stringify(Object.assign({token:D.token,action},data)),signal:ac.signal});const t=await r.text();clearTimeout(tt);let o;try{o=JSON.parse(t)}catch(e){throw new Error('Drive connector did not answer properly — check the connection code')}
       if(!o.ok)throw new Error(o.error||'Drive error');return o}catch(e){last=e;if(/connection code|Wrong|Unknown/.test(e.message))break;await new Promise(r=>setTimeout(r,1200*(i+1)))}}
   throw last;
 }
@@ -53,9 +54,10 @@ function syncLabel(t,cls){const s=$('#sync');s.textContent=t;s.dataset.s=cls||''
 function labels(){const w=wk();return{weekday:DN[dt(date).getDay()],workout:w.name,exercises:w.items,meals:Object.fromEntries(plan.meals.map(m=>[m.key,m.label])),fitLabels:FIT.map(x=>[x[0],x[1],x[2]])}}
 function save(){
   day.date=date;day.ts=Date.now();
+  const clean=JSON.parse(JSON.stringify(day));for(const m of Object.values(clean.meals||{})){delete m.busy;if(m.status==='checking'||m.status==='uploading'){m.status='';m.statusMsg=''}}
   // cache only the day that is open; never photos
   try{for(const k of Object.keys(localStorage))if(k.startsWith('fit-day-')&&k!=='fit-day-'+date&&drive())localStorage.removeItem(k)}catch(e){}
-  LS.set('fit-day-'+date,day);render();
+  LS.set('fit-day-'+date,clean);render();
   if(!drive()){syncLabel('Saved on this phone — connect Google Drive in Plan tab','warn');return}
   dirty=true;syncLabel('Saving to Drive…','busy');clearTimeout(syncTimer);syncTimer=setTimeout(pushDay,1200);
 }
@@ -63,13 +65,14 @@ async function pushDay(){
   if(syncing){clearTimeout(syncTimer);syncTimer=setTimeout(pushDay,1500);return}
   if(!dirty||!drive())return;syncing=true;dirty=false;
   try{await flushPending();
-    const snap=JSON.parse(JSON.stringify(day)),newLog=(snap.log||[]).filter(e=>!e.s).map(e=>Object.assign({},e));for(const e of snap.log||[])e.s=1;
+    const snap=JSON.parse(JSON.stringify(day));for(const m of Object.values(snap.meals||{})){delete m.busy;if(m.status==='checking'||m.status==='uploading'){m.status='';m.statusMsg=''}}const newLog=(snap.log||[]).filter(e=>!e.s).map(e=>Object.assign({},e));for(const e of snap.log||[])e.s=1;
     await api('saveDay',{date:snap.date,day:snap,newLog,labels:labels()});
     const sent=new Set(newLog.map(e=>e.t+e.type));for(const e of day.log||[])if(sent.has(e.t+e.type))e.s=1;
     LS.set('fit-day-'+date,day);syncLabel('✓ Saved to Drive '+nowT(),'ok');
   }catch(e){dirty=true;syncLabel('⚠ Not on Drive yet — retrying ('+(e.message||e)+')','warn');clearTimeout(syncTimer);syncTimer=setTimeout(pushDay,30000)}
   syncing=false;if(dirty){clearTimeout(syncTimer);syncTimer=setTimeout(pushDay,1200)}
 }
+function unstick(){for(const m of Object.values(day.meals||{}))if(m.busy||m.status==='checking'||m.status==='uploading'){delete m.busy;m.status='error';m.statusMsg='✕ That check was interrupted — tap '+(m.kcal?'Re-check':'Estimate')+' to run it again.'}const F=day.fit;if(F&&F.status==='checking'){F.status='error';F.statusMsg='✕ Interrupted — add the screenshots again.'}}
 async function loadDay(){
   const cached=LS.get('fit-day-'+date,null);day=Object.assign(blank(),cached||{});render();
   if(drive()){syncLabel('Loading from Drive…','busy');
@@ -79,7 +82,7 @@ async function loadDay(){
       LS.set('fit-day-'+date,day);syncLabel('✓ Synced with Drive','ok');
     }catch(e){syncLabel('⚠ Offline — showing saved copy','warn')}
   }else syncLabel('Saved on this phone — connect Google Drive in Plan tab','warn');
-  render();for(const id of allPhotoIds()){await warm(id);render()}
+  unstick();render();for(const id of allPhotoIds()){await warm(id);render()}
 }
 async function loadPlan(){
   let p=LS.get('fit-plan',null);
@@ -106,7 +109,7 @@ async function flushPending(){ // upload queued photos of the open day
 /* ---------- images ---------- */
 function pick(){return new Promise(res=>{const f=$('#file');f.value='';f.onchange=()=>res(f.files[0]||null);f.click()})}
 async function shrink(file,max=1280){
-  const url=URL.createObjectURL(file);const img=new Image();img.src=url;await img.decode();
+  const url=URL.createObjectURL(file);const img=new Image();img.src=url;await within(img.decode(),15000,'Could not open the photo');
   const s=Math.min(1,max/Math.max(img.naturalWidth,img.naturalHeight));const c=document.createElement('canvas');
   c.width=Math.round(img.naturalWidth*s);c.height=Math.round(img.naturalHeight*s);c.getContext('2d').drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(url);
   return await new Promise(r=>c.toBlob(r,'image/jpeg',.82));
@@ -119,7 +122,7 @@ async function store(blob,name){const tmp='p-'+date+'-'+(name||'photo')+'-'+Date
   if(drive()){try{syncLabel('Uploading photo to Drive…','busy');const o=await api('savePhoto',{kind:PHOTO_KIND(name),date,name:photoName(name),mime:blob.type||'image/jpeg',b64:await b64(blob)});local[o.id]=local[tmp];return o.id}catch(e){toast('Drive upload failed — will retry')}}
   try{await idbPut(tmp,blob)}catch(e){}return tmp}
 function src(id){return id&&local[id]?local[id].url:''}
-async function readable(b){try{await b.slice(0,16).arrayBuffer();return true}catch(e){return false}}
+async function readable(b){try{await within(b.slice(0,16).arrayBuffer(),3000,'t');return true}catch(e){return false}}
 async function blobOf(id){await warm(id);
   if(local[id]&&!(await readable(local[id].blob))){delete local[id];await warm(id)}
   if(!local[id]||!(await readable(local[id].blob)))throw new Error(String(id).startsWith('p-')?'This photo is no longer on the phone. Tap the photo and add it again.':'Could not load the photo from Drive — check your internet and try again.');
@@ -129,7 +132,7 @@ async function blobOf(id){await warm(id);
 function json(t){const a=t.indexOf('{'),b=t.lastIndexOf('}');if(a<0||b<a)throw new Error('No answer');return JSON.parse(t.slice(a,b+1))}
 const b64=async b=>{const u=new Uint8Array(await b.arrayBuffer());let s='';for(let i=0;i<u.length;i+=0x8000)s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(s)};
 async function fresh(b){if(b.type==='application/pdf')return b;try{return await shrink(b,1280)}catch(e){return b}}
-async function post(url,opts){let last;for(let i=0;i<3;i++){try{return await fetch(url,opts)}catch(e){last=e;await new Promise(r=>setTimeout(r,1500*(i+1)))}}throw new Error("Couldn't reach the AI service after 3 tries. Check your internet, and turn off any VPN or ad-blocker, then tap Re-check.")}
+async function post(url,opts){let last;for(let i=0;i<3;i++){try{const ac=new AbortController(),tt=setTimeout(()=>ac.abort(),60000);const r=await fetch(url,Object.assign({},opts,{signal:ac.signal}));clearTimeout(tt);return r}catch(e){last=e;await new Promise(r=>setTimeout(r,1500*(i+1)))}}throw new Error("Couldn't reach the AI service after 3 tries. Check your internet, and turn off any VPN or ad-blocker, then tap Re-check.")}
 async function ask(prompt,images=[]){
   if(!cfg.key)throw new Error('Add your AI key in the Plan tab first');
   images=await Promise.all(images.map(fresh));
@@ -160,7 +163,9 @@ Identify each food, estimate grams from plate size (Indian steel thali ≈ 28 cm
 Be blunt. Flag anything off-plan: wrong portion, extra items, missing protein, both carb options eaten, non-veg on a veg day, too much oil.
 Reply with ONLY this JSON:
 {"items":[{"name":"","grams":0,"kcal":0,"protein":0}],"kcal":0,"protein":0,"carbs":0,"fat":0,"confidence":"low|medium|high","onPlan":true,"verdict":"one short blunt sentence","fix":"one specific correction for this meal or the rest of today"}`;
-  try{const b=await blobOf(rec.photo);const j=json(await ask(prompt,[b]));
+  try{rec.statusMsg=(re?'Re-checking':'Checking')+': loading photo…';render();const b=await within(blobOf(rec.photo),50000,'Loading the photo took too long — check internet and tap '+(re?'Re-check':'Estimate')+' again.');
+    rec.statusMsg=(re?'Re-checking with your correction':'Reading your plate')+'… (AI, 5–20 s)';render();
+    const j=json(await within(ask(prompt,[b]),120000,'The AI took too long — tap '+(re?'Re-check':'Estimate')+' again.'));
     (rec.history=rec.history||[]);if(re)rec.history.push({at:rec.updatedAt||'',kcal:rec.kcal,protein:rec.protein,note:rec.prevNote||''});
     Object.assign(rec,{kcal:Math.round(+j.kcal||0),protein:Math.round(+j.protein||0),carbs:Math.round(+j.carbs||0),fat:Math.round(+j.fat||0),items:(j.items||[]).slice(0,12).map(i=>({name:String(i.name||''),grams:Math.round(+i.grams||0)})),onPlan:!!j.onPlan,verdict:String(j.verdict||''),fix:String(j.fix||''),conf:String(j.confidence||'')});
     rec.updatedAt=new Date().toISOString();if(rec.note){(rec.notes=rec.notes||[]).push(rec.note)}const usedNote=rec.note;rec.note='';rec.prevNote=usedNote||'';rec.status='done';
