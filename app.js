@@ -12,16 +12,17 @@ const DEFAULT={
   {key:'pre',label:'Pre-workout',time:'17:30',kcal:300,protein:11,plan:'Watermelon 150 g + EITHER whole-wheat bread 2 slices OR sweet potato 200 g, + peanut butter 16 g. Pick one carb, not both.',veg:''},
   {key:'dinner',label:'Dinner',time:'21:00',kcal:585,protein:35,plan:'White rice 200 g cooked (or chapati 120 g) + chicken breast 120 g raw + vegetables 200 g + olive oil 15 ml.',veg:'Rice 200 g cooked or chapati 120 g + paneer 100 g or soya chunks 35 g dry + vegetables 200 g + oil 15 ml.'}
  ],
- cardioNote:'After every training session: 40 min treadmill, incline 6, 6.0 km/h.',
+ cardioNote:'Post-workout cardio: 40 min treadmill · incline 6 · speed 3.6 mph (≈5.8 km/h) or 4.5. Steps 8k every day, rest day included.',
  workouts:{
-  '1':{name:'Leg day',items:[['Stretches / mobility','Before squats'],['Leg extensions','4 × 12–15'],['Squats','4 × 12'],['Hip thrust','3 × 12'],['RDL','3 × 12'],['Hamstring curls','3 × 12'],['Calf raises','4 × 15']]},
-  '2':{name:'Pull',items:[['T-bar rowing','4 × 12'],['Lat pulldowns','4 × 12 · wide grip'],['Pullover','3 × 12'],['Shrugs','3 × 15'],['Reverse pec deck flys','3 × 15'],['EZ-bar curls','3 × 12']]},
-  '3':{name:'Push',items:[['Incline chest press','4 × 12–15 · Smith'],['Cable crossover','4 × 12–15 · low to high'],['Flat dumbbell press','3 × 8–12'],['Side laterals','3 × 15'],['Tricep pushdowns','3 × 12'],['Dumbbell skull crusher','3 × 12']]},
-  '4':{name:'Upper',items:[['Lateral raises','3 × 15'],['Cable crossover','3 × 12'],['Single-arm lat pulldown','3 × 12'],['Seated rowing','3 × 12'],['Tricep pushdowns + DB bicep curls','Superset · 3 × 12']]},
-  '5':{name:'Lower',items:[['Leg curls','3 × 12'],['Squats','4 × 12 / failure'],['Leg extensions','3 × 15'],['Walking lunges','3 × 12'],['Adduction','3 × 12'],['Calf raises','3 × 15']]},
-  '6':{name:'Active rest',items:[['Treadmill walk (elliptical OK)','1 hour'],['Cable crunches','3 × 20'],['Wood choppers','3 × 20'],['Leg raises','3 × 15']]},
-  '0':{name:'Rest',items:[]}
+  '1':{name:'Push',items:[['Incline Chest Press','4 × 12–15 · Smith'],['Cable Cross Over','4 × 12–15 · Low to high'],['Flat Dumbbell Press','× 8–12'],['Side Laterals','3 × 15'],['Tricep Push Downs','3 × 12'],['Dumbbell SkullCrusher','3 × 12']]},
+  '2':{name:'Pull',items:[['T-Bar Rowing','4 × 12 · Wide grip'],['Lat Pulldowns','3 sets'],['Pullover','4 sets'],['Shrugs','3 sets'],['Reverse Pec Deck Flys','3 × 12'],['EZ-Bar Curls','3 × 12']]},
+  '3':{name:'Leg day',items:[['Leg Extensions','4 sets'],['Stretches','Before squats · Warm-up / mobility'],['Squats','4 × 12–15'],['Hip Thrust','4 × 12'],['RDL','3 sets'],['Hamstring Curls','4 sets'],['Calf Raises','—']]},
+  '4':{name:'Active rest',items:[['Treadmill Walk','1 hour · Elliptical cycles can be switched in between'],['Cable Crunches','3 × 20'],['Wood Choppers','3 × 20'],['Leg Raises','3 × 15']]},
+  '5':{name:'Upper',items:[['Lateral Raises','3 × failure'],['Cable Cross Over','3 × 12'],['Single Arm Lat Pull Down','3 × failure'],['Seated Rowing','3 sets'],['Tricep PushDowns / Bicep Curls (DB)','Superset · 3 × 12']]},
+  '6':{name:'Lower',items:[['Leg Curls','3 × 12'],['Squats','4 × 12 / failure'],['Extensions','3 × 15'],['Walking Lunges','3 × 12'],['Adduction','3 × 12'],['Calf Raises','—']]},
+  '0':{name:'Rest',items:[['Rest Day','Full rest']]}
  },
+ workoutsVersion:2,
  updated:''
 };
 let plan=structuredClone(DEFAULT), date=ymd(new Date()), day=blank(), loaded=true, pending=null;
@@ -88,6 +89,8 @@ async function loadPlan(){
   let p=LS.get('fit-plan',null);
   if(drive()){try{const o=await api('getPlan');if(o.plan){p=o.plan;LS.set('fit-plan',p)}else if(p)api('savePlan',{plan:p,note:'Initial plan'}).catch(()=>{})}catch(e){}}
   if(p&&p.meals&&p.workouts){plan=Object.assign(structuredClone(DEFAULT),p);plan.targets=Object.assign({},DEFAULT.targets,p.targets||{})}
+  if(p&&(p.workoutsVersion||1)<2){plan.workouts=structuredClone(DEFAULT.workouts);plan.cardioNote=DEFAULT.cardioNote;plan.workoutsVersion=2;LS.set('fit-plan',plan);
+    if(drive())api('savePlan',{plan,note:"Workouts set exactly as trainer's PDF (Mon Push, Tue Pull, Wed Leg, Thu Active rest, Fri Upper, Sat Lower, Sun Rest)"}).catch(()=>{})}
 }
 function allPhotoIds(){return [...Object.values(day.meals).map(m=>m.photo),...Object.values(day.photos),...((day.fit||{}).photos||[])].filter(Boolean)}
 /* IndexedDB holds a photo ONLY until it reaches Drive (offline queue), then it is deleted */
@@ -354,7 +357,7 @@ function render(){
   $('#review').textContent=day.review||'';
   // workout
   $('#wTitle').textContent=`${DN[d.getDay()]} — ${w.name}`;
-  $('#wNote').textContent=w.items.length?(isTraining()?plan.cardioNote:''):'Full rest day. Still hit your steps and water.';
+  $('#wNote').textContent=isTraining()?plan.cardioNote:(/active/i.test(w.name)?'Active rest: the 1-hour walk is your cardio today. Steps 8k.':'Full rest day. Still hit 8k steps and your water.');
   if(!$('#exList').contains(document.activeElement))$('#exList').innerHTML=w.items.map((x,i)=>{const s=day.sets[i]||{};return`<div class="ex${s.done?' done':''}"><input type="checkbox" data-i="${i}" ${s.done?'checked':''} aria-label="Done: ${esc(x[0])}"><div><div class="n">${esc(x[0])}</div><div class="mut small">${esc(x[1])}</div><input type="text" data-log="${i}" value="${esc(s.log||'')}" placeholder="Weight × reps, e.g. 40 kg × 12, 12, 10"></div></div>`}).join('');
 }
 async function migrate(){
@@ -510,7 +513,7 @@ function downloadIcs(){
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([ics],{type:'text/calendar'}));a.download='fitness-reminders.ics';document.body.appendChild(a);a.click();a.remove();
 }
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>r.update()).catch(()=>{}));
-const APPV='v11';{const s=$('#sync');if(s)s.title=APPV;const f=document.createElement('p');f.className='mut small';f.style.cssText='text-align:center;margin:24px 0 8px';f.textContent='App version '+APPV;document.querySelector('main').appendChild(f)}
+const APPV='v12';{const s=$('#sync');if(s)s.title=APPV;const f=document.createElement('p');f.className='mut small';f.style.cssText='text-align:center;margin:24px 0 8px';f.textContent='App version '+APPV;document.querySelector('main').appendChild(f)}
 if(navigator.serviceWorker)navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!window.__rl){window.__rl=1;location.reload()}});
 (async()=>{await loadPlan();await loadDay();renderPlan();if(!cfg.key)$('#sync').textContent='Set your AI key in the Plan tab';})();
 }
